@@ -4,7 +4,7 @@
 
 ## GitHub 与 ESA 自动部署
 
-仓库原有 ESA Pages 构建配置保留。将此目录中的 `public` 和 `src\index.js` 内容分别替换到仓库对应目录，推送到连接 ESA Pages 的分支后，ESA 会按项目中已有的 GitHub 部署设置自动构建和发布。是否自动发布取决于 ESA 项目仍连接此仓库且该分支的自动部署已启用。
+本次更新已将仓库的 `public` 页面和 `src\index.ts` 边缘函数替换为数据库管理站点。之后将更改推送到连接 ESA Pages 的分支后，ESA 会按项目中已有的 GitHub 部署设置自动构建和发布。自动发布要求 ESA 项目仍连接此仓库，且该分支的自动部署已启用。
 
 现有 ESA 构建将 `src\index.ts` 打包为 `dist\_worker.js`，并把 `public` 文件复制到 `dist`。WASM 使用固定版本的 jsDelivr CDN，不需要提交二进制文件；首次解析 SQLite 需要浏览器能访问 `cdn.jsdelivr.net`。
 
