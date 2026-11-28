@@ -1,542 +1,326 @@
-let SQL=null,localDb=null,currentDb=null,currentTable=null,dbModified=false;
-let tableData={columns:[],rows:[],total:0,page:1,limit:200};
-let selectedRows=new Set(),clipboardRows=[],editingCell=null;
-let showSettings=false;
+"use strict";
 
-async function initSQL(){
-  if(SQL)return SQL;
-  try{SQL=await window.initSqlJs({locateFile:f=>`https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}`})}
-  catch(e){console.error('sql.js init failed:',e)}
-  return SQL;
+const $ = id => document.getElementById(id);
+const MAX_BYTES = 1700000;
+const PAGE_SIZE = 25;
+let token = "";
+let database = { version: 1, tables: [] };
+let selected = null;
+let page = 0;
+let dirty = false;
+let sqlPromise;
+
+function message(text, success = false) {
+  $("message").textContent = text;
+  $("message").className = success ? "success" : "";
 }
 
-async function api(path,options={}){
-  const opts={headers:{},...options};
-  if(opts.body&&typeof opts.body!=='string'){
-    if(opts.body instanceof FormData){delete opts.headers['Content-Type']}
-    else{opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(opts.body)}
+function hasInvalidCells() {
+  if (document.querySelector("input[aria-invalid=true]")) {
+    message("请先修正标红的单元格。");
+    return true;
   }
-  const res=await fetch(`/api${path}`,opts);
-  const ct=res.headers.get('content-type')||'';
-  if(ct.includes('application/json')){
-    const data=await res.json();
-    if(!res.ok){const err=new Error(data.error||`HTTP ${res.status}`);err.data=data;throw err}
-    return data;
-  }
-  if(ct.includes('octet-stream')){if(!res.ok)throw new Error(`HTTP ${res.status}`);return await res.arrayBuffer()}
-  if(!res.ok)throw new Error(`HTTP ${res.status}`);
-  return await res.text();
+  return false;
 }
 
-function queryLocal(sql,params=[]){
-  if(!localDb)return[];
-  try{
-    const s=localDb.prepare(sql);
-    if(params.length>0)s.bind(params);
-    const r=[];const c=s.getColumnNames();
-    while(s.step()){const row={};const v=s.get();c.forEach((col,i)=>{row[col]=v[i]});r.push(row)}
-    s.free();return r;
-  }catch{return[]}
+function canDiscard() {
+  return (!dirty && !document.querySelector("input[aria-invalid=true]")) ||
+    confirm("当前有未保存的修改，确定放弃吗？");
 }
 
-function uint8ToBase64(bytes){
-  let binary='';const cs=8192;
-  for(let i=0;i<bytes.length;i+=cs)binary+=String.fromCharCode.apply(null,bytes.subarray(i,Math.min(i+cs,bytes.length)));
-  return btoa(binary);
+function setBusy(busy) {
+  $("workspace").inert = busy;
+  $("connect").disabled = busy;
+  $("disconnect").disabled = busy || !token;
 }
 
-async function syncToServer(){
-  if(!localDb||!currentDb)throw new Error('没有活跃数据库');
-  const d=localDb.export();
-  const u8=new Uint8Array(d);
-  if(u8.length>10*1024*1024)throw new Error(`数据库文件过大(${(u8.length/1024/1024).toFixed(1)}MB)，KV限制约25MB`);
-  const formData=new FormData();
-  formData.append('file',new Blob([u8],{type:'application/octet-stream'}),`${currentDb}.db`);
-  const t=queryLocal("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-  formData.append('tables',JSON.stringify(t.map(r=>r.name)));
-  await api(`/databases/${encodeURIComponent(currentDb)}/save`,{method:'POST',body:formData});
-  dbModified=false;
-}
-
-function $(s){return document.querySelector(s)}
-function el(tag,attrs={},ch=[]){
-  const e=document.createElement(tag);
-  for(const[k,v]of Object.entries(attrs)){
-    if(k==='className')e.className=v;
-    else if(k==='textContent')e.textContent=v;
-    else if(k==='innerHTML')e.innerHTML=v;
-    else if(k.startsWith('on'))e.addEventListener(k.slice(2).toLowerCase(),v);
-    else if(k==='style'&&typeof v==='object')Object.assign(e.style,v);
-    else e.setAttribute(k,v);
-  }
-  for(const c of ch){if(typeof c==='string')e.appendChild(document.createTextNode(c));else if(c)e.appendChild(c)}
-  return e;
-}
-function showModal(title,content,actions){
-  document.querySelectorAll('.modal-overlay').forEach(o=>o.remove());
-  const ov=el('div',{className:'modal-overlay'});
-  const m=el('div',{className:'modal'});
-  m.appendChild(el('h3',{textContent:title}));
-  if(content)m.appendChild(typeof content==='string'?el('div',{innerHTML:content}):content);
-  if(actions){const bar=el('div',{className:'modal-actions'});for(const a of actions)bar.appendChild(a);m.appendChild(bar)}
-  ov.appendChild(m);
-  ov.addEventListener('click',e=>{if(e.target===ov)ov.remove()});
-  document.body.appendChild(ov);
-  return ov;
-}
-function closeModals(){document.querySelectorAll('.modal-overlay').forEach(o=>o.remove())}
-function toast(msg,dur=2500){const t=el('div',{className:'toast',textContent:msg});document.body.appendChild(t);setTimeout(()=>t.remove(),dur)}
-
-function render(){$('#app').innerHTML='';$('#app').appendChild(el('div',{className:'layout'},[renderSidebar(),renderMain()]))}
-
-function renderSidebar(){
-  const s=el('div',{className:'sidebar'});
-  s.appendChild(el('div',{className:'sidebar-header'},[
-    el('h2',{textContent:'SQLite Online'}),
-    el('button',{className:'btn btn-sm',textContent:'\u2699',onClick:()=>{showSettings=!showSettings;render()}}),
-    el('button',{className:'btn btn-sm btn-primary',textContent:'+ 新建',onClick:showCreateDbDialog})
-  ]));
-  s.appendChild(el('div',{className:'db-list',id:'db-list'}));
-  return s;
-}
-
-async function showCreateDbDialog(){
-  const inp=el('input',{type:'text',placeholder:'数据库名称',className:'input-sm',style:{width:'100%'}});
-  showModal('新建数据库',inp,[
-    el('button',{className:'btn',textContent:'取消',onClick:closeModals}),
-    el('button',{className:'btn btn-primary',textContent:'创建',onClick:async()=>{
-      const n=inp.value?.trim();if(!n)return;
-      try{
-        await api('/databases',{method:'POST',body:{name:n}});
-        currentDb=n;currentTable=null;selectedRows.clear();
-        const sql=await initSQL();if(sql)localDb=new sql.Database();
-        dbModified=false;closeModals();render();await refreshSidebar();toast('数据库已创建');
-      }catch(e){alert('创建失败: '+e.message)}
-    }})
-  ]);
-  setTimeout(()=>inp.focus(),100);
-}
-
-async function refreshSidebar(){
-  const c=$('#db-list');if(!c)return;
-  try{
-    const d=await api('/databases');const dbs=d.databases||[];
-    c.innerHTML='';
-    if(!dbs.length){c.appendChild(el('div',{className:'sidebar-empty',textContent:'暂无数据库'}));return}
-    for(const db of dbs){
-      const item=el('div',{className:`db-item ${db.name===currentDb?'active':''}`});
-      item.appendChild(el('span',{className:'db-name',textContent:db.name,onClick:()=>selectDb(db.name)}));
-      item.appendChild(el('button',{className:'btn-icon btn-danger-sm',textContent:'\u00d7',onClick:e=>{e.stopPropagation();deleteDatabase(db.name)}}));
-      if(db.name===currentDb){
-        const tl=el('div',{className:'table-list'});
-        const tables=db.tables||[];
-        if(!tables.length)tl.appendChild(el('div',{className:'table-item',textContent:'(空)',style:{fontStyle:'italic',color:'var(--fg3)'}}));
-        for(const t of tables)tl.appendChild(el('div',{className:`table-item ${t===currentTable?'active':''}`,textContent:t,onClick:()=>selectTable(t)}));
-        item.appendChild(tl);
-      }
-      c.appendChild(item);
-    }
-  }catch(e){
-    c.innerHTML='';c.appendChild(el('div',{className:'sidebar-empty',textContent:'加载失败: '+e.message}));
-  }
-}
-
-async function selectDb(n){
-  if(dbModified&&currentDb){try{await syncToServer()}catch{}}
-  currentDb=n;currentTable=null;selectedRows.clear();
-  const sql=await initSQL();if(sql)localDb=new sql.Database();
-  try{
-    const buf=await api(`/databases/${encodeURIComponent(n)}/export`);
-    if(buf&&buf instanceof ArrayBuffer&&buf.byteLength>0&&sql)localDb=new sql.Database(new Uint8Array(buf));
-  }catch{}
-  dbModified=false;render();await refreshSidebar();
-}
-
-async function selectTable(t){currentTable=t;selectedRows.clear();loadTableData();render()}
-
-function loadTableData(page=1){
-  if(!localDb||!currentTable)return;
-  const limit=tableData.limit||200;const offset=(page-1)*limit;
-  const cnt=queryLocal(`SELECT COUNT(*) as cnt FROM "${currentTable}"`);
-  const total=cnt[0]?.cnt||0;
-  const data=queryLocal(`SELECT * FROM "${currentTable}" LIMIT ? OFFSET ?`,[limit,offset]);
-  const columns=data.length>0?Object.keys(data[0]):[];
-  tableData={columns,rows:data,total,page,limit};
-}
-
-async function deleteDatabase(n){
-  if(!confirm(`确定删除 "${n}"？`))return;
-  try{
-    await api(`/databases/${encodeURIComponent(n)}`,{method:'DELETE'});
-    if(currentDb===n){currentDb=null;currentTable=null;localDb=null}
-    render();await refreshSidebar();
-  }catch(e){alert('删除失败: '+e.message)}
-}
-
-function renderMain(){
-  const m=el('div',{className:'main'});
-  if(showSettings){m.appendChild(renderSettingsPage());return m}
-  if(!currentDb){
-    m.appendChild(el('div',{className:'empty-state'},[
-      el('h3',{textContent:'选择或创建数据库'}),
-      el('p',{textContent:'从左侧选择，或点击新建/导入'}),
-      el('div',{className:'empty-actions'},[
-        el('button',{className:'btn btn-primary',textContent:'新建数据库',onClick:showCreateDbDialog}),
-        el('button',{className:'btn',textContent:'导入文件',onClick:showImportDialog})
-      ])
-    ]));
-    return m;
-  }
-  m.appendChild(renderToolbar());
-  if(currentTable){m.appendChild(renderTableView());m.appendChild(renderPagination())}
-  else{
-    m.appendChild(el('div',{className:'empty-state'},[
-      el('h3',{textContent:'选择数据表'}),
-      el('div',{className:'empty-actions'},[
-        el('button',{className:'btn btn-primary',textContent:'新建表',onClick:showCreateTableDialog}),
-        el('button',{className:'btn',textContent:'导入文件',onClick:showImportDialog})
-      ])
-    ]));
-  }
-  return m;
-}
-
-function renderSettingsPage(){
-  const c=el('div',{className:'settings-page'});
-  c.appendChild(el('h3',{textContent:'设置 & KV 诊断',style:{marginBottom:'16px'}}));
-  const btnRow=el('div',{className:'settings-btn-row'},[
-    el('button',{className:'btn btn-primary',textContent:'测试KV连接',onClick:async()=>{
-      try{
-        const d=await api('/kv-test');
-        c.querySelector('.kv-result').innerHTML=`<div class="kv-ok">KV状态: ${d.kvStatus}<br>读写删: ${d.writeReadDelete}<br>Keys数量: ${d.totalKeys}<br>Keys: ${d.keys.join(', ')||'(空)'}</div>`;
-      }catch(e){c.querySelector('.kv-result').innerHTML=`<div class="kv-err">错误: ${e.message}</div>`}
-    }}),
-    el('button',{className:'btn',textContent:'列出所有KV Keys',onClick:async()=>{
-      try{
-        const d=await api('/kv-keys');
-        const rows=d.keys.map(k=>`<div>${k.key} (${k.size}B)</div>`).join('');
-        c.querySelector('.kv-result').innerHTML=`<div>共 ${d.total} 个key:</div>${rows||'<div>(空)</div>'}`;
-      }catch(e){c.querySelector('.kv-result').innerHTML=`<div class="kv-err">错误: ${e.message}</div>`}
-    }}),
-    el('button',{className:'btn',textContent:'Ping',onClick:async()=>{
-      try{
-        const d=await api('/ping');
-        c.querySelector('.kv_result').innerHTML=`<div class="kv-ok">Ping OK: ${d.time}</div>`;
-      }catch(e){c.querySelector('.kv-result').innerHTML=`<div class="kv-err">Ping失败: ${e.message}</div>`}
-    }}),
-    el('button',{className:'btn',textContent:'返回',onClick:()=>{showSettings=false;render()}})
-  ]);
-  c.appendChild(btnRow);
-  c.appendChild(el('div',{className:'kv-result',style:{marginTop:'16px',fontSize:'13px',color:'var(--fg2)'}}));
-  return c;
-}
-
-function renderToolbar(){
-  const r=[
-    el('button',{className:'btn btn-sm',textContent:'新建表',onClick:showCreateTableDialog}),
-    el('button',{className:'btn btn-sm',textContent:'导入',onClick:showImportDialog}),
-    el('button',{className:'btn btn-sm',textContent:'导出',onClick:exportDb}),
-    el('button',{className:'btn btn-sm',textContent:'SQL',onClick:showSqlEditor})
-  ];
-  if(currentTable)r.push(el('button',{className:'btn btn-sm btn-danger',textContent:'删表',onClick:dropTable}));
-  if(selectedRows.size>0){
-    r.push(el('button',{className:'btn btn-sm btn-danger',textContent:`删除(${selectedRows.size})`,onClick:deleteSelected}));
-    r.push(el('button',{className:'btn btn-sm',textContent:'复制',onClick:copySelected}));
-  }
-  if(clipboardRows.length>0)r.push(el('button',{className:'btn btn-sm',textContent:`粘贴(${clipboardRows.length})`,onClick:pasteRows}));
-  if(dbModified)r.push(el('button',{className:'btn btn-sm btn-primary',textContent:'保存到云端',onClick:async()=>{
-    try{await syncToServer();toast('已保存到KV');render();await refreshSidebar()}catch(e){alert('保存失败: '+e.message)}
-  }}));
-  return el('div',{className:'toolbar'},[
-    el('div',{className:'toolbar-left'},[
-      el('span',{className:'toolbar-db',textContent:currentDb}),
-      currentTable?el('span',{className:'toolbar-table',textContent:` / ${currentTable}`}):null,
-      dbModified?el('span',{textContent:'(未保存)',style:{color:'var(--warning)',fontSize:'11px',marginLeft:'4px'}}):null
-    ]),
-    el('div',{className:'toolbar-right'},r)
-  ]);
-}
-
-function showCreateTableDialog(){
-  const ni=el('input',{type:'text',placeholder:'表名称',className:'input-sm',style:{width:'100%',marginBottom:'8px'}});
-  const ci=el('input',{type:'text',placeholder:'列定义 (如: id INTEGER PRIMARY KEY, name TEXT)',className:'input-sm',style:{width:'100%'}});
-  showModal('新建表',el('div',{},[ni,ci]),[
-    el('button',{className:'btn',textContent:'取消',onClick:closeModals}),
-    el('button',{className:'btn btn-primary',textContent:'创建',onClick:async()=>{
-      const n=ni.value?.trim();if(!n||!localDb)return;
-      const c=ci.value?.trim()||'id INTEGER PRIMARY KEY AUTOINCREMENT';
-      try{
-        localDb.run(`CREATE TABLE IF NOT EXISTS "${n}" (${c})`);
-        dbModified=true;currentTable=n;loadTableData();closeModals();render();await refreshSidebar();
-      }catch(e){alert('建表失败: '+e.message)}
-    }})
-  ]);
-  setTimeout(()=>ni.focus(),100);
-}
-
-async function dropTable(){
-  if(!confirm(`确定删除表 "${currentTable}"？`)||!localDb)return;
-  localDb.run(`DROP TABLE IF EXISTS "${currentTable}"`);
-  dbModified=true;currentTable=null;render();await refreshSidebar();
-}
-
-async function exportDb(){
-  if(!localDb)return;
-  const d=localDb.export();
-  const b=new Blob([d],{type:'application/octet-stream'});
-  const u=URL.createObjectURL(b);
-  const a=document.createElement('a');a.href=u;a.download=`${currentDb}.db`;a.click();
-  URL.revokeObjectURL(u);
-}
-
-function renderTableView(){
-  const c=el('div',{className:'table-container'});
-  if(!tableData.columns.length){c.appendChild(el('div',{className:'empty-state',textContent:'空表 - 双击单元格可编辑'}));return c}
-  const t=el('table',{className:'data-table'});
-  const thead=el('thead');const hr=el('tr');
-  hr.appendChild(el('th',{className:'th-select'},[el('input',{type:'checkbox',onChange:e=>toggleSelectAll(e.target.checked)})]));
-  for(const col of tableData.columns)hr.appendChild(el('th',{textContent:col}));
-  thead.appendChild(hr);t.appendChild(thead);
-  const tbody=el('tbody');
-  for(let i=0;i<tableData.rows.length;i++){
-    const row=tableData.rows[i];
-    const tr=el('tr',{className:selectedRows.has(i)?'selected':''});
-    tr.appendChild(el('td',{className:'td-select'},[el('input',{type:'checkbox',checked:selectedRows.has(i),onChange:()=>toggleSelectRow(i)})]));
-    for(const col of tableData.columns){
-      const v=row[col];
-      const td=el('td',{textContent:v===null?'NULL':String(v),className:v===null?'null-val':''});
-      td.addEventListener('dblclick',()=>startEditCell(i,col,td));
-      tr.appendChild(td);
-    }
-    tbody.appendChild(tr);
-  }
-  t.appendChild(tbody);c.appendChild(t);return c;
-}
-
-function toggleSelectAll(chk){
-  if(chk){for(let i=0;i<tableData.rows.length;i++)selectedRows.add(i)}else selectedRows.clear();
-  render();
-}
-function toggleSelectRow(i){if(selectedRows.has(i))selectedRows.delete(i);else selectedRows.add(i);render()}
-
-function startEditCell(ri,col,td){
-  if(editingCell)return;
-  const row=tableData.rows[ri];editingCell={ri,col};
-  const inp=el('input',{type:'text',value:row[col]===null?'':String(row[col]),className:'cell-editor'});
-  inp.addEventListener('blur',()=>finishEditCell(inp));
-  inp.addEventListener('keydown',e=>{
-    if(e.key==='Enter'){e.preventDefault();finishEditCell(inp)}
-    if(e.key==='Escape'){editingCell=null;render()}
+async function api(method, body) {
+  const response = await fetch("/api/database", {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body,
+    cache: "no-store"
   });
-  td.textContent='';td.appendChild(inp);inp.focus();inp.select();
+  let result;
+  try { result = await response.json(); } catch { throw new Error(`接口返回无效响应（${response.status}）`); }
+  if (!response.ok) throw new Error(result.error || `接口错误（${response.status}）`);
+  return result;
 }
 
-async function finishEditCell(inp){
-  if(!editingCell||!localDb)return;
-  const{ri,col}=editingCell;editingCell=null;
-  const nv=inp.value===''?null:inp.value;
-  const row=tableData.rows[ri];
-  if(row[col]===nv||(nv!==null&&String(row[col])===String(nv))){render();return}
-  const wp=[],wv=[];
-  for(const c of tableData.columns){if(c===col)continue;wp.push(`"${c}" = ?`);wv.push(row[c])}
-  try{
-    localDb.run(`UPDATE "${currentTable}" SET "${col}" = ? WHERE ${wp.join(' AND ')}`,[nv,...wv]);
-    row[col]=nv;dbModified=true;
-  }catch(e){alert('更新失败: '+e.message)}
-  render();
-}
-
-async function deleteSelected(){
-  if(!selectedRows.size||!localDb)return;
-  if(!confirm(`确定删除 ${selectedRows.size} 行？`))return;
-  for(const i of selectedRows){
-    const row=tableData.rows[i];const wp=[],wv=[];
-    for(const c of tableData.columns){wp.push(`"${c}" = ?`);wv.push(row[c])}
-    localDb.run(`DELETE FROM "${currentTable}" WHERE ${wp.join(' AND ')}`,wv);
+function render() {
+  $("summary").textContent = `${database.tables.length} 张表${dirty ? " · 有未保存的修改" : ""}`;
+  $("status").textContent = token ? (dirty ? "已连接 · 未保存" : "已连接") : "未连接";
+  const list = $("table-list");
+  list.replaceChildren();
+  for (const table of database.tables) {
+    const button = document.createElement("button");
+    button.textContent = `${table.name} (${table.rows.length})`;
+    button.className = table === selected ? "active" : "";
+    button.onclick = () => {
+      if (hasInvalidCells()) return;
+      selected = table;
+      page = 0;
+      render();
+    };
+    list.append(button);
   }
-  selectedRows.clear();dbModified=true;loadTableData(tableData.page);render();
-}
-
-function copySelected(){
-  if(!selectedRows.size)return;
-  clipboardRows=[];
-  for(const i of[...selectedRows].sort((a,b)=>a-b))clipboardRows.push({...tableData.rows[i]});
-  const t=clipboardRows.map(r=>tableData.columns.map(c=>r[c]===null?'':String(r[c])).join('\t')).join('\n');
-  navigator.clipboard.writeText(t).catch(()=>{});render();
-}
-
-async function pasteRows(){
-  if(!clipboardRows.length||!localDb||!currentTable)return;
-  for(const row of clipboardRows){
-    const cs=Object.keys(row).map(c=>`"${c}"`).join(',');const vs=Object.values(row);
-    localDb.run(`INSERT INTO "${currentTable}" (${cs}) VALUES (${vs.map(()=>'?').join(',')})`,vs);
+  $("table-title").textContent = selected ? selected.name : "选择数据表";
+  $("table-info").textContent = selected ? `${selected.columns.length} 列 · ${selected.rows.length} 行` : "";
+  $("add-row").disabled = !selected;
+  $("delete-table").disabled = !selected;
+  const head = $("grid-head");
+  const body = $("grid-body");
+  head.replaceChildren();
+  body.replaceChildren();
+  if (!selected) {
+    $("page-info").textContent = "";
+    $("previous").disabled = $("next").disabled = true;
+    return;
   }
-  dbModified=true;loadTableData(tableData.page);render();
-}
-
-function renderPagination(){
-  if(!tableData.total)return el('div');
-  const tp=Math.ceil(tableData.total/(tableData.limit||200));
-  return el('div',{className:'pagination'},[
-    el('span',{className:'page-info',textContent:`${tableData.total} 行 \u00b7 第 ${tableData.page}/${tp} 页`}),
-    el('button',{className:'btn btn-sm',textContent:'上一页',disabled:tableData.page<=1,onClick:()=>{loadTableData(tableData.page-1);render()}}),
-    el('button',{className:'btn btn-sm',textContent:'下一页',disabled:tableData.page>=tp,onClick:()=>{loadTableData(tableData.page+1);render()}})
-  ]);
-}
-
-function showSqlEditor(){
-  const ta=el('textarea',{className:'sql-editor',id:'sql-input',placeholder:'SELECT * FROM table_name',rows:8});
-  const rd=el('div',{id:'sql-result',className:'sql-result'});
-  showModal('执行 SQL',el('div',{},[ta,rd]),[
-    el('button',{className:'btn',textContent:'关闭',onClick:closeModals}),
-    el('button',{className:'btn btn-primary',textContent:'执行',onClick:executeSql})
-  ]);
-}
-
-async function executeSql(){
-  const sql=$('#sql-input')?.value?.trim();if(!sql||!localDb)return;
-  const rd=$('#sql-result');
-  try{
-    const u=sql.toUpperCase().trim();
-    if(u.startsWith('SELECT')||u.startsWith('PRAGMA')){
-      const d=queryLocal(sql);
-      if(!d.length){rd.textContent='0 行';return}
-      const cols=Object.keys(d[0]);
-      let h=`<p>${d.length} 行</p><table class="data-table"><thead><tr>`;
-      for(const c of cols)h+=`<th>${c}</th>`;
-      h+='</tr></thead><tbody>';
-      for(const row of d){h+='<tr>';for(const c of cols)h+=`<td>${row[c]===null?'<span class="null-val">NULL</span>':row[c]}</td>`;h+='</tr>'}
-      h+='</tbody></table>';rd.innerHTML=h;rd.className='sql-result';
-    }else{
-      localDb.run(sql);dbModified=true;rd.textContent='执行成功';await refreshSidebar();
-    }
-  }catch(e){rd.textContent='错误: '+e.message;rd.className='sql-result error'}
-}
-
-function showImportDialog(){
-  const dr=el('div',{className:'import-row'},[
-    el('label',{textContent:'数据库: '}),
-    el('input',{type:'text',id:'import-db-name',placeholder:'数据库名称',className:'input-sm',value:currentDb||'',style:{flex:1}})
-  ]);
-  const tr=el('div',{className:'import-options'},[
-    el('label',{className:'import-label'},[el('input',{type:'radio',name:'import-type',value:'db',checked:true}),' .db']),
-    el('label',{className:'import-label'},[el('input',{type:'radio',name:'import-type',value:'csv'}),' .csv'])
-  ]);
-  const mr=el('div',{className:'import-options'},[
-    el('label',{className:'import-label'},[el('input',{type:'radio',name:'import-mode',value:'replace',checked:true}),' 替换']),
-    el('label',{className:'import-label'},[el('input',{type:'radio',name:'import-mode',value:'merge'}),' 增量合并'])
-  ]);
-  const fr=el('input',{type:'file',id:'import-file',accept:'.db,.csv,.sqlite',className:'file-input'});
-  const cr=el('div',{id:'csv-table-name',style:{display:'none'}},[
-    el('label',{textContent:'CSV表名: '}),
-    el('input',{type:'text',id:'csv-table',placeholder:'table_name',className:'input-sm'})
-  ]);
-  const sd=el('div',{id:'import-status'});
-  showModal('导入数据',el('div',{},[dr,tr,mr,fr,cr,sd]),[
-    el('button',{className:'btn',textContent:'取消',onClick:closeModals}),
-    el('button',{className:'btn btn-primary',textContent:'导入',onClick:doImport})
-  ]);
-  document.querySelectorAll('input[name="import-type"]').forEach(r=>r.addEventListener('change',()=>{
-    const o=$('#csv-table-name');if(o)o.style.display=r.value==='csv'&&r.checked?'block':'none';
-  }));
-}
-
-async function doImport(){
-  const f=$('#import-file')?.files?.[0];
-  if(!f){alert('请选择文件');return}
-  const dn=$('#import-db-name')?.value?.trim();
-  if(!dn){alert('请输入数据库名称');return}
-  const it=document.querySelector('input[name="import-type"]:checked')?.value||'db';
-  const im=document.querySelector('input[name="import-mode"]:checked')?.value||'replace';
-  const sd=$('#import-status');if(sd)sd.textContent='导入中...';
-
-  try{
-    const sql=await initSQL();if(!sql)throw new Error('sql.js 未加载');
-    if(!currentDb||currentDb!==dn){
-      if(dbModified&&currentDb)try{await syncToServer()}catch{};
-      currentDb=dn;
-    }
-
-    if(it==='db'){
-      const buf=await f.arrayBuffer();
-      if(buf.byteLength>20*1024*1024)throw new Error(`文件过大(${(buf.byteLength/1024/1024).toFixed(1)}MB)`);
-      const src=new sql.Database(new Uint8Array(buf));
-      if(im==='merge'&&localDb){
-        const st=[];const s=src.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-        while(s.step())st.push(s.get()[0]);s.free();
-        for(const tn of st){
-          const sc=[];const sd2=[];
-          const s2=src.prepare(`SELECT * FROM "${tn}"`);sc.push(...s2.getColumnNames());
-          while(s2.step()){const v=s2.get();const row={};sc.forEach((c,i)=>{row[c]=v[i]});sd2.push(row)}
-          s2.free();
-          for(const row of sd2){
-            localDb.run(`INSERT OR REPLACE INTO "${tn}" (${sc.map(c=>`"${c}"`).join(',')}) VALUES (${sc.map(()=>'?').join(',')})`,sc.map(c=>row[c]));
-          }
+  const tr = document.createElement("tr");
+  const actionHead = document.createElement("th");
+  actionHead.textContent = "操作";
+  tr.append(actionHead);
+  for (const column of selected.columns) {
+    const th = document.createElement("th");
+    th.textContent = column.name;
+    const type = document.createElement("small");
+    type.textContent = column.type || "未声明类型";
+    th.append(type);
+    tr.append(th);
+  }
+  head.append(tr);
+  const pages = Math.max(1, Math.ceil(selected.rows.length / PAGE_SIZE));
+  page = Math.min(page, pages - 1);
+  selected.rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).forEach((row, index) => {
+    const rowIndex = page * PAGE_SIZE + index;
+    const rowElement = document.createElement("tr");
+    const action = document.createElement("td");
+    const remove = document.createElement("button");
+    remove.className = "danger";
+    remove.textContent = "删除行";
+    remove.onclick = () => {
+      if (hasInvalidCells() || !confirm(`确定删除第 ${rowIndex + 1} 行？`)) return;
+      selected.rows.splice(rowIndex, 1);
+      dirty = true;
+      render();
+    };
+    action.append(remove);
+    rowElement.append(action);
+    row.forEach((value, columnIndex) => {
+      const td = document.createElement("td");
+      const input = document.createElement("input");
+      input.value = JSON.stringify(value);
+      input.setAttribute("aria-label", `第 ${rowIndex + 1} 行 ${selected.columns[columnIndex].name}`);
+      input.addEventListener("change", () => {
+        try {
+          const parsed = JSON.parse(input.value);
+          if (parsed !== null && typeof parsed !== "string" &&
+              (typeof parsed !== "number" || !Number.isFinite(parsed) ||
+               (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)))) throw new Error();
+          row[columnIndex] = parsed;
+          input.removeAttribute("aria-invalid");
+          input.style.borderColor = "";
+          dirty = true;
+          $("summary").textContent = `${database.tables.length} 张表 · 有未保存的修改`;
+          $("status").textContent = "已连接 · 未保存";
+        } catch {
+          input.setAttribute("aria-invalid", "true");
+          input.style.borderColor = "#c0392b";
+          message("无效的单元格：请输入 JSON 字符串、数字或 null；整数必须在安全范围内。");
         }
-        src.close();
-      }else{
-        const oldDb=localDb;localDb=src;if(oldDb)oldDb.close();
-      }
-    }else if(it==='csv'){
-      const txt=await f.text();
-      const tn=$('#csv-table')?.value?.trim()||f.name.replace(/\.csv$/i,'');
-      const{columns:pc,rows:pr}=parseCSV(txt);
-      if(!pc.length)throw new Error('CSV解析失败');
-      if(!localDb)localDb=new sql.Database();
-      if(im==='replace')try{localDb.run(`DROP TABLE IF EXISTS "${tn}"`)}catch{}
-      localDb.run(`CREATE TABLE IF NOT EXISTS "${tn}" (${pc.map(c=>`"${c}" TEXT`).join(', ')})`);
-      const cl=pc.map(c=>`"${c}"`).join(',');const ph=pc.map(()=>'?').join(',');
-      for(const row of pr)localDb.run(`INSERT INTO "${tn}" (${cl}) VALUES (${ph})`,row);
-      currentTable=tn;
-    }
-
-    dbModified=true;
-    if(sd)sd.textContent='正在保存到KV...';
-    await syncToServer();
-    if(sd)sd.textContent='导入成功!';
-    closeModals();render();await refreshSidebar();toast('导入完成');
-  }catch(e){
-    if(sd)sd.textContent='导入失败: '+e.message;
-    console.error('Import error:',e);
-  }
+      });
+      td.append(input);
+      rowElement.append(td);
+    });
+    body.append(rowElement);
+  });
+  $("page-info").textContent = `第 ${page + 1} / ${pages} 页`;
+  $("previous").disabled = page === 0;
+  $("next").disabled = page >= pages - 1;
 }
 
-function parseCSV(text){
-  const lines=text.split(/\r?\n/).filter(l=>l.trim());
-  if(!lines.length)return{columns:[],rows:[]};
-  function pl(line){
-    const r=[];let c='',q=false;
-    for(let i=0;i<line.length;i++){
-      const ch=line[i];
-      if(q){if(ch==='"'&&line[i+1]==='"'){c+='"';i++}else if(ch==='"')q=false;else c+=ch}
-      else{if(ch==='"')q=true;else if(ch===','){r.push(c.trim());c=''}else c+=ch}
-    }
-    r.push(c.trim());return r;
-  }
-  return{columns:pl(lines[0]),rows:lines.slice(1).filter(l=>l.trim()).map(l=>pl(l))};
+function quoteIdentifier(name) {
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
-document.addEventListener('paste',async e=>{
-  if(!currentDb||!currentTable||!localDb)return;
-  const a=document.activeElement;if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))return;
-  const t=e.clipboardData?.getData('text/plain');if(!t)return;
-  const ls=t.split(/\r?\n/).filter(l=>l.trim());if(!ls.length)return;
-  const cl=tableData.columns.map(c=>`"${c}"`).join(',');const ph=tableData.columns.map(()=>'?').join(',');
-  for(const l of ls){
-    const r=l.split('\t');
-    localDb.run(`INSERT INTO "${currentTable}" (${cl}) VALUES (${ph})`,tableData.columns.map((c,i)=>r[i]!==undefined?r[i]:null));
-  }
-  dbModified=true;loadTableData(tableData.page);render();
-});
+async function readSqlite(file) {
+  if (!file) return null;
+  if (file.size > 50 * 1024 * 1024) throw new Error("SQLite 文件超过 50 MB，无法导入。");
+  if (!sqlPromise) sqlPromise = initSqlJs({ locateFile: name => `https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/${name}` });
+  const SQL = await sqlPromise;
+  const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+  try {
+    const tables = [];
+    const statement = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+    const names = [];
+    try { while (statement.step()) names.push(statement.get()[0]); } finally { statement.free(); }
+    for (const name of names) {
+      const columnResult = db.exec(`PRAGMA table_xinfo(${quoteIdentifier(name)})`);
+      const columns = (columnResult[0]?.values || []).filter(column => column[6] !== 1)
+        .map(column => ({ name: column[1], type: column[2] || "" }));
+      if (!columns.length) throw new Error(`表 ${name} 没有可导入的列。`);
+      const rows = [];
+      const rowsStatement = db.prepare(`SELECT * FROM ${quoteIdentifier(name)}`);
+      try {
+        while (rowsStatement.step()) {
+          const row = rowsStatement.get(null, { useBigInt: true }).map(value => {
+            if (value instanceof Uint8Array) throw new Error(`表 ${name} 包含 BLOB，无法无损导入。`);
+            if (typeof value === "bigint") {
+              if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) {
+                throw new Error(`表 ${name} 包含超出安全范围的整数，无法无损导入。`);
+              }
+              return Number(value);
+            }
+            if (typeof value === "number" && (!Number.isFinite(value) ||
+                (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+              throw new Error(`表 ${name} 包含无法安全保存的数字。`);
+            }
+            return value;
+          });
+          if (row.length !== columns.length) throw new Error(`表 ${name} 的列结构不受支持。`);
+          rows.push(row);
+        }
+      } finally { rowsStatement.free(); }
+      tables.push({ name, columns, rows });
+    }
+    return tables;
+  } finally { db.close(); }
+}
 
-document.addEventListener('keydown',e=>{
-  if(e.key==='Delete'&&selectedRows.size>0&&!editingCell)deleteSelected();
-  if(e.ctrlKey&&e.key==='c'&&selectedRows.size>0&&!editingCell)copySelected();
-  if(e.ctrlKey&&e.key==='s'){
-    e.preventDefault();
-    syncToServer().then(()=>toast('已保存到KV')).catch(e=>alert('保存失败: '+e.message));
+$("connect").onclick = async () => {
+  if (token && !canDiscard()) return;
+  if (!window.isSecureContext) return message("请通过 HTTPS 或 localhost 打开管理站点。");
+  const candidate = $("token").value;
+  if (!candidate) return message("请输入管理员令牌。");
+  $("connect").disabled = true;
+  token = candidate;
+  try {
+    const loaded = await api("GET");
+    if (loaded.version !== 1 || !Array.isArray(loaded.tables)) throw new Error("接口返回的数据库格式无效。");
+    database = loaded;
+    selected = null;
+    dirty = false;
+    $("token").value = "";
+    $("workspace").hidden = false;
+    $("disconnect").disabled = false;
+    render();
+    message("连接成功。", true);
+  } catch (error) {
+    token = "";
+    database = { version: 1, tables: [] };
+    selected = null;
+    dirty = false;
+    $("workspace").hidden = true;
+    $("disconnect").disabled = true;
+    render();
+    message(`连接失败：${error.message}`);
+  } finally {
+    $("connect").disabled = false;
+  }
+};
+
+$("disconnect").onclick = () => {
+  if (!canDiscard()) return;
+  token = "";
+  database = { version: 1, tables: [] };
+  selected = null;
+  dirty = false;
+  $("workspace").hidden = true;
+  $("disconnect").disabled = true;
+  render();
+  message("已断开连接。", true);
+};
+
+$("database-file").onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || hasInvalidCells() || !confirm("导入会替换当前所有表。原数据库文件不会被修改；保存到 KV 后不可自动撤销。继续吗？")) return;
+  setBusy(true);
+  try {
+    const tables = await readSqlite(file);
+    database = { version: 1, tables };
+    selected = tables[0] || null;
+    page = 0;
+    dirty = true;
+    render();
+    message(`已从 ${file.name} 导入 ${tables.length} 张表，请保存到 KV。`, true);
+  } catch (error) { message(`导入失败：${error.message}`); }
+  finally { setBusy(false); }
+};
+
+$("table-file").onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || hasInvalidCells()) return;
+  setBusy(true);
+  try {
+    const tables = await readSqlite(file);
+    if (!tables.length) throw new Error("文件中没有数据表。");
+    const name = prompt(`请输入要导入的表名：\n${tables.map(table => table.name).join("\n")}`);
+    if (name === null) return;
+    const table = tables.find(item => item.name === name);
+    if (!table) throw new Error("未找到指定的表名。");
+    if (database.tables.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error("表名已存在，请先删除或选择其他表。");
+    database.tables.push(table);
+    selected = table;
+    page = 0;
+    dirty = true;
+    render();
+    message(`已导入表 ${name}，请保存到 KV。`, true);
+  } catch (error) { message(`导入失败：${error.message}`); }
+  finally { setBusy(false); }
+};
+
+$("new-table").onclick = () => {
+  if (hasInvalidCells()) return;
+  const name = prompt("请输入新表名称：");
+  if (name === null) return;
+  if (!name.trim() || name.length > 200 || database.tables.some(table => table.name.toLowerCase() === name.toLowerCase())) return message("表名为空、过长或已存在。");
+  const input = prompt("请输入列名，用英文逗号分隔：");
+  if (input === null) return;
+  const names = input.split(",").map(value => value.trim());
+  if (names.some(value => !value || value.length > 200) || new Set(names.map(value => value.toLowerCase())).size !== names.length) return message("列名不能为空、过长或重复。");
+  selected = { name, columns: names.map(value => ({ name: value, type: "TEXT" })), rows: [] };
+  database.tables.push(selected);
+  page = 0;
+  dirty = true;
+  render();
+};
+
+$("delete-table").onclick = () => {
+  if (!selected || hasInvalidCells() || !confirm(`确定删除表 ${selected.name} 及其所有行？保存后不可自动撤销。`)) return;
+  database.tables.splice(database.tables.indexOf(selected), 1);
+  selected = null;
+  dirty = true;
+  render();
+};
+$("add-row").onclick = () => {
+  if (!selected || hasInvalidCells()) return;
+  selected.rows.push(selected.columns.map(() => null));
+  page = Math.floor((selected.rows.length - 1) / PAGE_SIZE);
+  dirty = true;
+  render();
+};
+$("previous").onclick = () => { if (!hasInvalidCells() && page > 0) { page--; render(); } };
+$("next").onclick = () => { if (!hasInvalidCells()) { page++; render(); } };
+$("save").onclick = async () => {
+  if (hasInvalidCells()) return;
+  const payload = JSON.stringify(database);
+  const size = new TextEncoder().encode(payload).length;
+  if (size > MAX_BYTES) return message(`数据大小为 ${size} 字节，超过 1,700,000 字节限制；未保存。`);
+  setBusy(true);
+  try {
+    await api("PUT", payload);
+    dirty = false;
+    render();
+    message(`保存成功（${size} 字节）。其他边缘节点可能暂时仍显示旧数据。`, true);
+  } catch (error) { message(`保存失败：${error.message}`); }
+  finally { setBusy(false); }
+};
+window.addEventListener("beforeunload", event => {
+  if (dirty || document.querySelector("input[aria-invalid=true]")) {
+    event.preventDefault();
+    event.returnValue = "";
   }
 });
-
-async function init(){await initSQL();render();await refreshSidebar()}
-init();

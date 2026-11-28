@@ -1,14 +1,44 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SQLite Online</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>协议数据库管理</title>
   <link rel="stylesheet" href="style.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <div id="app"></div>
-  <script src="app.js"></script>
+  <header><div><span class="eyebrow">BMS / ESA EDGE KV</span><h1>协议数据库管理</h1><p>独立的表数据管理站点</p></div><span id="status">未连接</span></header>
+  <main>
+    <aside class="notice">KV 不是 SQL 数据库：仅保存表名、列名、声明类型和行值，不保留索引、约束、触发器或视图。仅允许一位管理员操作；边缘同步最长可能需要 300 秒，刷新过早可能读到旧数据。请先备份原数据库。</aside>
+    <section class="card login">
+      <label for="token">管理员令牌</label>
+      <input id="token" type="password" autocomplete="off" placeholder="输入 ESA 加密函数变量 ADMIN_TOKEN">
+      <button id="connect">连接</button><button id="disconnect" class="secondary" disabled>断开</button>
+      <small>令牌仅保存在当前页面内存中；请通过 HTTPS 访问。</small>
+    </section>
+    <div id="workspace" hidden>
+      <section class="card toolbar">
+        <div><h2>数据库</h2><p id="summary"></p></div>
+        <div class="actions">
+          <label class="button secondary">上传并替换数据库<input id="database-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
+          <label class="button secondary">导入数据表<input id="table-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
+          <button id="new-table" class="secondary">新建表</button>
+          <button id="save">保存到 KV</button>
+        </div>
+      </section>
+      <section class="layout">
+        <div class="card tables"><h2>数据表</h2><div id="table-list"></div></div>
+        <div class="card editor">
+          <div class="editor-heading"><div><h2 id="table-title">选择数据表</h2><p id="table-info"></p></div><div class="actions"><button id="add-row" class="secondary" disabled>新增行</button><button id="delete-table" class="danger" disabled>删除表</button></div></div>
+          <p class="hint">单元格采用 JSON 值：文本用双引号（例如 <code>"abc"</code>），数字直接输入，空值为 <code>null</code>。修改后请点击“保存到 KV”。</p>
+          <div class="grid-wrap"><table><thead id="grid-head"></thead><tbody id="grid-body"></tbody></table></div>
+          <div class="pager"><button id="previous" class="secondary">上一页</button><span id="page-info"></span><button id="next" class="secondary">下一页</button></div>
+        </div>
+      </section>
+    </div>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
 </body>
 </html>
