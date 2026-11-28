@@ -1,20 +1,21 @@
 # 协议数据库管理
 
+在线站点：[https://sql.aibms.net/](https://sql.aibms.net/)
+
 独立的 ESA Pages 数据库管理站点。浏览器使用 SQLite/WASM 解析本地 SQLite 文件；ESA Edge KV 保存可编辑的数据表快照。
 
 ## GitHub 与 ESA 自动部署
 
-本次更新已将仓库的 `public` 页面和 `src\index.ts` 边缘函数替换为数据库管理站点。之后将更改推送到连接 ESA Pages 的分支后，ESA 会按项目中已有的 GitHub 部署设置自动构建和发布。自动发布要求 ESA 项目仍连接此仓库，且该分支的自动部署已启用。
+本次更新已将仓库的 `public` 页面和 `src\index.ts` 边缘函数替换为数据库管理站点，并更新 `esa.jsonc` 将 `/api/*` 请求优先交给边缘函数。之后将更改推送到连接 ESA Pages 的分支后，ESA 会按项目中已有的 GitHub 部署设置自动构建和发布。自动发布要求 ESA 项目仍连接此仓库，且该分支的自动部署已启用。
 
-现有 ESA 构建将 `src\index.ts` 打包为 `dist\_worker.js`，并把 `public` 文件复制到 `dist`。WASM 使用固定版本的 jsDelivr CDN，不需要提交二进制文件；首次解析 SQLite 需要浏览器能访问 `cdn.jsdelivr.net`。
+ESA 将 `src\index.ts` 作为函数入口，将构建输出 `dist` 用于静态资源；`edgeFunctionFirst` 确保 `/api/*` 请求到达边缘函数。WASM 使用固定版本的 jsDelivr CDN，不需要提交二进制文件；首次解析 SQLite 需要浏览器能访问 `cdn.jsdelivr.net`。
 
 ## 上线前需在 ESA 控制台配置
 
-1. 确认 Edge KV 命名空间 `sqlite-online-db` 已存在，与现有 `esa.jsonc` 的命名空间一致。
+1. 确认 Edge KV 命名空间 `sqlite-online-db` 已存在，与 `esa.jsonc` 中的配置一致。
 2. 在边缘函数生产环境设置加密函数变量 `ADMIN_TOKEN`，使用至少 32 个字符的随机值，然后重新生成并发布绑定该变量的函数版本。不要提交令牌或发到聊天中。
-3. 确认 Pages 路由会让同源 `/api/database` 请求到达边缘函数，且接口响应不被缓存。静态文件通过 ESA Pages 提供。
-4. 确认 GitHub 仓库仍连接到相应的 ESA Pages 项目，目标分支的自动部署已开启。提交只会触发已配置的部署，不会替 ESA 自动创建项目或配置令牌。
-5. 使用 HTTPS 打开站点，输入令牌；上传 SQLite 文件，检查表后点击“保存到 KV”。连接成功但页面为空表示该命名空间尚无 `database-snapshot` 数据。上传仅在浏览器内解析文件，不会修改本地文件；必须明确点击保存才写入 KV。
+3. 确认同源 `/api/database` 请求到达边缘函数，且接口响应不被缓存。提交代码只会触发已配置的部署，不会替 ESA 自动创建项目或配置令牌。
+4. 使用 HTTPS 打开站点，输入令牌；上传 SQLite 文件，检查表后点击“保存到 KV”。连接成功但页面为空表示该命名空间尚无 `database-snapshot` 数据。上传仅在浏览器内解析文件，不会修改本地文件；必须明确点击保存才写入 KV。
 
 ## 功能与限制
 

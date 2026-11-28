@@ -1,15 +1,12 @@
 {
+  "entry": "./src/index.ts",
   "installCommand": "npm install",
   "buildCommand": "npm run build",
-  "outputDirectory": "dist",
   "assets": {
-    "directory": "dist",
+    "directory": "./dist",
     "include": ["*.html", "*.css", "*.js", "*.wasm"]
   },
-  "functionJsFilePath": "_worker.js",
-  "routes": {
-    "include": ["/*"]
-  },
+  "edgeFunctionFirst": ["/api/*"],
   "kv": [
     {
       "binding": "DB_KV",
