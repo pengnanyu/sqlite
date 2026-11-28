@@ -67,7 +67,7 @@ export default {
       const kv = new EdgeKV({ namespace: NAMESPACE });
       if (request.method === "GET") {
         const value = await kv.get(KEY, { type: "text" });
-        if (value === undefined) return reply({ version: 1, tables: [] });
+        if (value === undefined || value === null) return reply({ version: 1, tables: [] });
         const database = JSON.parse(value);
         if (!validate(database)) throw new Error("Stored snapshot is invalid");
         return reply(database);
