@@ -12,7 +12,7 @@ function reply(value, status = 200) {
 }
 
 async function authorized(request, secret) {
-  if (typeof secret !== "string" || secret.length < 32) return false;
+  if (typeof secret !== "string" || secret.length === 0) return false;
   const token = request.headers.get("Authorization");
   if (!token || !token.startsWith("Bearer ")) return false;
   const encoder = new TextEncoder();
@@ -59,7 +59,7 @@ export default {
         status: 405, headers: { ...headers, Allow: "GET, PUT" }
       });
     }
-    if (!env || typeof env.ADMIN_TOKEN !== "string" || env.ADMIN_TOKEN.length < 32) {
+    if (!env || typeof env.ADMIN_TOKEN !== "string" || env.ADMIN_TOKEN.length === 0) {
       return reply({ error: "ADMIN_TOKEN is not configured" }, 503);
     }
     if (!(await authorized(request, env.ADMIN_TOKEN))) return reply({ error: "Unauthorized" }, 401);
