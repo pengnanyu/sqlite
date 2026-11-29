@@ -1,4 +1,8 @@
-import handler from "../src/index.js";
+const source = await globalThis.fetch("../src/index.ts");
+if (!source.ok) throw new Error(`Failed to load edge function: ${source.status}`);
+const moduleUrl = URL.createObjectURL(new Blob([await source.text()], { type: "text/javascript" }));
+const { default: handler } = await import(moduleUrl);
+URL.revokeObjectURL(moduleUrl);
 
 const result = document.getElementById("result");
 const values = new Map();
