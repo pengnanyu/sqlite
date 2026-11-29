@@ -11,6 +11,43 @@ function reply(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers });
 }
 
+function searchReply(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { ...headers, "Access-Control-Allow-Origin": "*" }
+  });
+}
+
+async function searchProtocols(request, url) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Cache-Control": "no-store" }
+    });
+  }
+  if (request.method !== "GET") return searchReply({ error: "Method not allowed" }, 405);
+  const searches = url.searchParams.getAll("search");
+  if (searches.length !== 1 || !/^[A-Za-z0-9-]{1,100}$/.test(searches[0])) {
+    return searchReply({ error: "Invalid protocol version" }, 400);
+  }
+  try {
+    const kv = new EdgeKV({ namespace: NAMESPACE });
+    const value = await kv.get(KEY, { type: "text" });
+    if (value === undefined || value === null) return searchReply({ error: "Protocol version not found", search: searches[0] }, 404);
+    const database = JSON.parse(value);
+    if (!validate(database)) throw new Error("Stored snapshot is invalid");
+    const tables = database.tables.filter(table => {
+      const parts = table.name.split("_");
+      return parts.length >= 2 && parts[0].length > 0 && parts[1] === searches[0];
+    });
+    if (!tables.length) return searchReply({ error: "Protocol version not found", search: searches[0] }, 404);
+    return searchReply({ version: 1, search: searches[0], tables });
+  } catch (error) {
+    console.error("Protocol search KV operation failed", error);
+    return searchReply({ error: "Database storage operation failed" }, 500);
+  }
+}
+
 async function authorized(request, secret) {
   if (typeof secret !== "string" || secret.length === 0) return false;
   const token = request.headers.get("Authorization");
@@ -53,7 +90,19 @@ function validate(database) {
 
 export default {
   async fetch(request, context, env) {
-    if (new URL(request.url).pathname !== "/api/database") return reply({ error: "Not found" }, 404);
+    const url = new URL(request.url);
+    if (url.pathname === "/api/protocol" || (url.pathname === "/" && url.searchParams.has("search"))) {
+      return searchProtocols(request, url);
+    }
+    if (url.pathname === "/") {
+      const assets = context?.Assets || env?.Assets;
+      if (!assets || typeof assets.fetch !== "function") {
+        console.error("Static assets binding is unavailable");
+        return reply({ error: "Static assets are unavailable" }, 500);
+      }
+      return assets.fetch(request);
+    }
+    if (url.pathname !== "/api/database") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "PUT") {
       return new Response(JSON.stringify({ error: "Method not allowed" }), {
         status: 405, headers: { ...headers, Allow: "GET, PUT" }

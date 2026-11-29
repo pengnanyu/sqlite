@@ -6,7 +6,7 @@
     "directory": "./dist",
     "include": ["*.html", "*.css", "*.js", "*.wasm"]
   },
-  "edgeFunctionFirst": ["/api/*"],
+  "edgeFunctionFirst": ["/api/*", "/"],
   "kv": [
     {
       "binding": "DB_KV",
