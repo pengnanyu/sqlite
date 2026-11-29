@@ -95,14 +95,10 @@ export default {
       return searchProtocols(request, url);
     }
     if (url.pathname === "/") {
-      const assets = context?.Assets || env?.Assets;
-      if (!assets || typeof assets.fetch !== "function") {
-        console.error("Static assets binding is unavailable");
-        return reply({ error: "Static assets are unavailable" }, 500);
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
       }
-      url.pathname = "/manage.html";
-      url.search = "";
-      return assets.fetch(new Request(url, request));
+      return new Response(null, { status: 302, headers: { Location: "/manage", "Cache-Control": "no-store" } });
     }
     if (url.pathname !== "/api/database") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "PUT") {

@@ -8,7 +8,7 @@
 
 本次更新已将仓库的 `public` 页面和 `src\index.ts` 边缘函数替换为数据库管理站点，并更新 `esa.jsonc` 将 `/api/*` 请求优先交给边缘函数。之后将更改推送到连接 ESA Pages 的分支后，ESA 会按项目中已有的 GitHub 部署设置自动构建和发布。自动发布要求 ESA 项目仍连接此仓库，且该分支的自动部署已启用。
 
-ESA 将 `src\index.ts` 作为函数入口，将构建输出 `dist` 用于静态资源；`edgeFunctionFirst` 将 `/` 和 `/api/*` 请求交给边缘函数，首页无查询时转交静态资源。WASM 使用固定版本的 jsDelivr CDN，不需要提交二进制文件；首次解析 SQLite 需要浏览器能访问 `cdn.jsdelivr.net`。
+ESA 将 `src\index.ts` 作为函数入口，将构建输出 `dist` 用于静态资源；`edgeFunctionFirst` 将 `/` 和 `/api/*` 请求交给边缘函数，首页无查询时跳转到 `/manage` 管理页面。WASM 使用固定版本的 jsDelivr CDN，不需要提交二进制文件；首次解析 SQLite 需要浏览器能访问 `cdn.jsdelivr.net`。
 
 ## 上线前需在 ESA 控制台配置
 
