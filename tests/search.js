@@ -50,7 +50,12 @@ try {
     method: "PUT", headers: adminHeaders, body: JSON.stringify(snapshot)
   }), {}, { ADMIN_TOKEN: "test" });
   assert(adminPut.status === 200 && writes === 1, "管理员保存失败");
-  const home = await handler.fetch(new Request("https://example.test/"), { Assets: { fetch: () => new Response("home") } }, {});
+  const home = await handler.fetch(new Request("https://example.test/?other=1"), {
+    Assets: { fetch: request => {
+      assert(request.url === "https://example.test/manage.html", "首页应请求管理页面资源");
+      return new Response("home");
+    } }
+  }, {});
   assert(await home.text() === "home", "管理首页未回退到静态资源");
   values.delete("database-snapshot");
   assert((await fetch("/?search=7030")).status === 404, "空数据库应返回 404");

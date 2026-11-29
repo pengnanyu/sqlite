@@ -100,7 +100,9 @@ export default {
         console.error("Static assets binding is unavailable");
         return reply({ error: "Static assets are unavailable" }, 500);
       }
-      return assets.fetch(request);
+      url.pathname = "/manage.html";
+      url.search = "";
+      return assets.fetch(new Request(url, request));
     }
     if (url.pathname !== "/api/database") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "PUT") {

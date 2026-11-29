@@ -23,6 +23,7 @@ if (existsSync(publicDir)) {
   for (const f of files) {
     copyFileSync(join(publicDir, f), join(dir, f));
   }
+  copyFileSync(join(publicDir, 'index.html'), join(dir, 'manage.html'));
 }
 
 console.log('Build complete: dist/_worker.js + static assets');
