@@ -6,7 +6,7 @@
   <title>协议数据库管理</title>
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script src="app.js?v=csv-import-20261130" defer></script>
+  <script src="app.js?v=csv-export-20261130" defer></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -33,7 +33,7 @@
       <section class="layout">
         <div class="card tables"><h2>数据表</h2><div id="table-list"></div></div>
         <div class="card editor">
-          <div class="editor-heading"><div><h2 id="table-title">选择数据表</h2><p id="table-info"></p></div><div class="actions"><button id="add-row" class="secondary" disabled>新增行</button><button id="delete-table" class="danger" disabled>删除表</button></div></div>
+          <div class="editor-heading"><div><h2 id="table-title">选择数据表</h2><p id="table-info"></p></div><div class="actions"><button id="export-table" class="secondary" disabled>导出 CSV</button><button id="add-row" class="secondary" disabled>新增行</button><button id="delete-table" class="danger" disabled>删除表</button></div></div>
           <p class="hint">单元格采用 JSON 值：文本用双引号（例如 <code>"abc"</code>），数字直接输入，空值为 <code>null</code>。修改后请点击“保存到 KV”。</p>
           <div class="grid-wrap"><table><thead id="grid-head"></thead><tbody id="grid-body"></tbody></table></div>
           <div class="pager"><button id="previous" class="secondary">上一页</button><span id="page-info"></span><button id="next" class="secondary">下一页</button></div>

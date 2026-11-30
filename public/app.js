@@ -66,6 +66,7 @@ function render() {
   }
   $("table-title").textContent = selected ? selected.name : "选择数据表";
   $("table-info").textContent = selected ? `${selected.columns.length} 列 · ${selected.rows.length} 行` : "";
+  $("export-table").disabled = !selected;
   $("add-row").disabled = !selected;
   $("delete-table").disabled = !selected;
   const head = $("grid-head");
@@ -362,6 +363,27 @@ $("delete-table").onclick = () => {
   selected = null;
   dirty = true;
   render();
+};
+$("export-table").onclick = () => {
+  if (!selected || hasInvalidCells()) return;
+  try {
+    const csvRow = values => values.map(value => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",");
+    const csv = [selected.columns.map(column => column.name), ...selected.rows].map(csvRow).join("\r\n") + "\r\n";
+    let filename = selected.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/g, "");
+    if (!filename || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(filename)) filename = `_${filename}`;
+    const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    message("已生成 CSV，请检查浏览器下载。", true);
+  } catch (error) {
+    message(`导出失败：${error.message}`);
+  }
 };
 $("add-row").onclick = () => {
   if (!selected || hasInvalidCells()) return;

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<title>CSV 导入测试</title>
+<title>CSV 导入导出测试</title>
 <pre id="result">运行中</pre>
 <iframe id="site" src="../public/index.html" hidden></iframe>
 <script type="module">
@@ -30,6 +30,7 @@ try {
   doc.getElementById("token").value = "test";
   doc.getElementById("connect").click();
   await waitFor(() => !doc.getElementById("workspace").hidden, "连接失败");
+  assert(doc.getElementById("export-table").disabled, "未选择表时不应允许导出");
   const upload = (name, data) => {
     const files = new DataTransfer();
     files.items.add(new File([data], name, { type: "text/csv" }));
@@ -47,6 +48,32 @@ try {
   assert(JSON.stringify(table.rows) === JSON.stringify([
     ["Show", "Name", "Value"], ["TRUE", "中,文", 'a"b\r\nnext'], ["", "", ""]
   ]), "CSV 数据行未原样保留");
+  let exported, filename;
+  win.URL.createObjectURL = blob => { exported = blob; return "blob:test"; };
+  win.URL.revokeObjectURL = () => {};
+  win.HTMLAnchorElement.prototype.click = function () { filename = this.download; };
+  doc.getElementById("export-table").click();
+  assert(filename === "DC10S_4700.csv", "导出文件名错误");
+  const exportedBytes = new Uint8Array(await exported.arrayBuffer());
+  assert(exportedBytes[0] === 0xef && exportedBytes[1] === 0xbb && exportedBytes[2] === 0xbf, "导出缺少 UTF-8 BOM");
+  assert(await exported.text() === '"Show","Name","Value"\r\n"Show","Name","Value"\r\n"TRUE","中,文","a""b\r\nnext"\r\n"","",""\r\n',
+    "导出内容、换行或转义错误");
+  upload("copy.csv", exported);
+  await waitFor(() => doc.getElementById("message").textContent.includes("已导入表 copy"), "导出的 CSV 无法重新导入");
+  const inputs = doc.querySelectorAll("#grid-body input");
+  inputs[0].value = "42";
+  inputs[0].dispatchEvent(new Event("change", { bubbles: true }));
+  inputs[1].value = "null";
+  inputs[1].dispatchEvent(new Event("change", { bubbles: true }));
+  doc.getElementById("export-table").click();
+  assert((await exported.text()).includes('"42","","Value"'), "数字或空值导出错误");
+  inputs[0].value = "invalid";
+  inputs[0].dispatchEvent(new Event("change", { bubbles: true }));
+  exported = null;
+  doc.getElementById("export-table").click();
+  assert(!exported && doc.getElementById("message").textContent.includes("修正"), "无效编辑未阻止导出");
+  inputs[0].value = "42";
+  inputs[0].dispatchEvent(new Event("change", { bubbles: true }));
   upload("DC10S_4700.csv", "a,b\n1,2\n");
   await waitFor(() => doc.getElementById("message").textContent.includes("表名已存在"), "重复表名未拒绝");
   upload("bad.csv", 'a,b\n"unfinished');
@@ -60,8 +87,10 @@ try {
   saved = null;
   doc.getElementById("save").click();
   await waitFor(() => saved, "GB18030 保存未发送");
-  assert(saved.tables.length === 2 && saved.tables[1].rows[0][0] === "中文", "GB18030 文本错误或失败导入改变了表");
-  result.textContent = "PASS: CSV 导入、校验和保存";
+  assert(saved.tables.length === 3 && saved.tables[1].rows[0][0] === 42 &&
+    saved.tables[1].rows[0][1] === null && saved.tables[1].rows[1][1] === "中,文" &&
+    saved.tables[2].rows[0][0] === "中文", "CSV 往返或失败导入改变了表");
+  result.textContent = "PASS: CSV 导入、导出、校验和保存";
   result.dataset.status = "pass";
 } catch (error) {
   result.textContent = `FAIL: ${error.stack}`;
