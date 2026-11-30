@@ -188,6 +188,65 @@ async function readSqlite(file) {
   } finally { db.close(); }
 }
 
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = "", quoted = false, closed = false, fieldStarted = false;
+  for (let i = 0; i < text.length; i++) {
+    const character = text[i];
+    if (quoted) {
+      if (character === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else { quoted = false; closed = true; }
+      } else field += character;
+    } else if (character === ",") {
+      row.push(field);
+      field = "";
+      closed = fieldStarted = false;
+    } else if (character === "\r" || character === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+      closed = fieldStarted = false;
+      if (character === "\r" && text[i + 1] === "\n") i++;
+    } else if (character === '"' && !fieldStarted && !closed) {
+      quoted = true;
+      fieldStarted = true;
+    } else {
+      if (closed || character === '"') throw new Error("CSV 引号格式无效。");
+      field += character;
+      fieldStarted = true;
+    }
+  }
+  if (quoted) throw new Error("CSV 包含未结束的引号字段。");
+  if (row.length || fieldStarted || closed) rows.push([...row, field]);
+  return rows;
+}
+
+async function readCsv(file, name) {
+  if (file.size > 50 * 1024 * 1024) throw new Error("CSV 文件超过 50 MB，无法导入。");
+  const bytes = await file.arrayBuffer();
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    try { text = new TextDecoder("gb18030", { fatal: true }).decode(bytes); }
+    catch (decodeError) {
+      if (!(decodeError instanceof TypeError)) throw decodeError;
+      throw new Error("CSV 编码无效，请使用 UTF-8 或 GB18030。");
+    }
+  }
+  const [headers, ...rows] = parseCsv(text);
+  if (!headers?.length || headers.some(value => !value.trim() || value.length > 200) ||
+      new Set(headers.map(value => value.toLowerCase())).size !== headers.length) {
+    throw new Error("CSV 列名不能为空、过长或重复。");
+  }
+  for (const [index, row] of rows.entries()) {
+    if (row.length !== headers.length) throw new Error(`CSV 第 ${index + 2} 行列数与表头不一致。`);
+  }
+  return { name, columns: headers.map(value => ({ name: value, type: "TEXT" })), rows };
+}
+
 $("connect").onclick = async () => {
   if (token && !canDiscard()) return;
   if (!window.isSecureContext) return message("请通过 HTTPS 或 localhost 打开管理站点。");
@@ -255,12 +314,21 @@ $("table-file").onchange = async event => {
   if (!file || hasInvalidCells()) return;
   setBusy(true);
   try {
-    const tables = await readSqlite(file);
-    if (!tables.length) throw new Error("文件中没有数据表。");
-    const name = prompt(`请输入要导入的表名：\n${tables.map(table => table.name).join("\n")}`);
-    if (name === null) return;
-    const table = tables.find(item => item.name === name);
-    if (!table) throw new Error("未找到指定的表名。");
+    let table;
+    if (/\.csv$/i.test(file.name)) {
+      const name = prompt("请输入导入表名称：", file.name.replace(/\.csv$/i, ""));
+      if (name === null) return;
+      if (!name.trim() || name.length > 200) throw new Error("表名为空或过长。");
+      table = await readCsv(file, name);
+    } else {
+      const tables = await readSqlite(file);
+      if (!tables.length) throw new Error("文件中没有数据表。");
+      const name = prompt(`请输入要导入的表名：\n${tables.map(item => item.name).join("\n")}`);
+      if (name === null) return;
+      table = tables.find(item => item.name === name);
+      if (!table) throw new Error("未找到指定的表名。");
+    }
+    const name = table.name;
     if (database.tables.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error("表名已存在，请先删除或选择其他表。");
     database.tables.push(table);
     selected = table;

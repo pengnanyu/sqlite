@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>CSV 导入测试</title>
+<pre id="result">运行中</pre>
+<iframe id="site" src="../public/index.html" hidden></iframe>
+<script type="module">
+const result = document.getElementById("result");
+const frame = document.getElementById("site");
+const assert = (condition, text) => { if (!condition) throw new Error(text); };
+const waitFor = async (condition, text) => {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(text);
+};
+try {
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  let saved;
+  win.fetch = async (url, options) => {
+    if (url !== "/api/database") throw new Error("意外的请求");
+    if (options.method === "PUT") saved = JSON.parse(options.body);
+    return new Response(JSON.stringify(options.method === "GET" ? { version: 1, tables: [] } : { ok: true }),
+      { headers: { "Content-Type": "application/json" } });
+  };
+  win.prompt = (text, initial) => initial;
+  doc.getElementById("token").value = "test";
+  doc.getElementById("connect").click();
+  await waitFor(() => !doc.getElementById("workspace").hidden, "连接失败");
+  const upload = (name, data) => {
+    const files = new DataTransfer();
+    files.items.add(new File([data], name, { type: "text/csv" }));
+    const input = doc.getElementById("table-file");
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  upload("DC10S_4700.csv", '\ufeff"Show","Name","Value"\r\n"Show","Name","Value"\r\n"TRUE","中,文","a""b\r\nnext"\r\n,,\r\n');
+  await waitFor(() => doc.getElementById("message").textContent.includes("已导入表"), "CSV 导入失败");
+  doc.getElementById("save").click();
+  await waitFor(() => saved, "保存未发送");
+  const table = saved.tables[0];
+  assert(table.name === "DC10S_4700" && table.columns.map(item => item.name).join(",") === "Show,Name,Value" &&
+    table.columns.every(item => item.type === "TEXT"), "表名或列名错误");
+  assert(JSON.stringify(table.rows) === JSON.stringify([
+    ["Show", "Name", "Value"], ["TRUE", "中,文", 'a"b\r\nnext'], ["", "", ""]
+  ]), "CSV 数据行未原样保留");
+  upload("DC10S_4700.csv", "a,b\n1,2\n");
+  await waitFor(() => doc.getElementById("message").textContent.includes("表名已存在"), "重复表名未拒绝");
+  upload("bad.csv", 'a,b\n"unfinished');
+  await waitFor(() => doc.getElementById("message").textContent.includes("未结束"), "未结束引号未拒绝");
+  upload("bad.csv", "a,b\none\n");
+  await waitFor(() => doc.getElementById("message").textContent.includes("列数"), "列数不一致未拒绝");
+  upload("bad.csv", "a,A\n");
+  await waitFor(() => doc.getElementById("message").textContent.includes("列名"), "重复列名未拒绝");
+  upload("gbk.csv", new Uint8Array([0x61, 0x0a, 0xd6, 0xd0, 0xce, 0xc4, 0x0a]));
+  await waitFor(() => doc.getElementById("message").textContent.includes("已导入表 gbk"), "GB18030 导入失败");
+  saved = null;
+  doc.getElementById("save").click();
+  await waitFor(() => saved, "GB18030 保存未发送");
+  assert(saved.tables.length === 2 && saved.tables[1].rows[0][0] === "中文", "GB18030 文本错误或失败导入改变了表");
+  result.textContent = "PASS: CSV 导入、校验和保存";
+  result.dataset.status = "pass";
+} catch (error) {
+  result.textContent = `FAIL: ${error.stack}`;
+  result.dataset.status = "fail";
+  console.error(error);
+}
+</script>
+</html>

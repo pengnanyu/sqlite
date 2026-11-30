@@ -6,7 +6,7 @@
   <title>协议数据库管理</title>
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script src="app.js" defer></script>
+  <script src="app.js?v=csv-import-20261130" defer></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -25,7 +25,7 @@
         <div><h2>数据库</h2><p id="summary"></p></div>
         <div class="actions">
           <label class="button secondary">上传并替换数据库<input id="database-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
-          <label class="button secondary">导入数据表<input id="table-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
+          <label class="button secondary">导入数据表（SQLite / CSV）<input id="table-file" type="file" accept=".db,.sqlite,.sqlite3,.csv,text/csv" hidden></label>
           <button id="new-table" class="secondary">新建表</button>
           <button id="save">保存到 KV</button>
         </div>
