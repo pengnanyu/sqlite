@@ -87,7 +87,7 @@ try {
   saved = null;
   doc.getElementById("save").click();
   await waitFor(() => saved, "GB18030 保存未发送");
-  assert(saved.tables.length === 3 && saved.tables[1].rows[0][0] === 42 &&
+  assert(saved.tables.length === 3 && saved.tables[1].rows[0][0] === "42" &&
     saved.tables[1].rows[0][1] === null && saved.tables[1].rows[1][1] === "中,文" &&
     saved.tables[2].rows[0][0] === "中文", "CSV 往返或失败导入改变了表");
   result.textContent = "PASS: CSV 导入、导出、校验和保存";

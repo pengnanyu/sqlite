@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>TEXT 统一测试</title>
+<pre id="result">运行中</pre>
+<iframe id="site" src="../public/index.html" hidden></iframe>
+<script type="module">
+const result = document.getElementById("result");
+const frame = document.getElementById("site");
+const assert = (condition, text) => { if (!condition) throw new Error(text); };
+const waitFor = async (condition, text) => {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(text);
+};
+try {
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  const existing = { version: 1, tables: [{
+    name: "Original_7030", columns: [
+      { name: "Length", type: "INTEGER" }, { name: "Ratio", type: "REAL" },
+      { name: "Empty", type: "TEXT(255)" }, { name: "Null", type: "" }
+    ], rows: [[7, 64.5, "", null]]
+  }] };
+  let saved, writes = 0;
+  win.fetch = async (url, options) => {
+    if (url !== "/api/database") throw new Error("意外的请求");
+    if (options.method === "PUT") { saved = JSON.parse(options.body); writes++; }
+    return new Response(JSON.stringify(options.method === "GET" ? existing : { ok: true }),
+      { headers: { "Content-Type": "application/json" } });
+  };
+  win.confirm = () => true;
+  doc.getElementById("token").value = "test";
+  doc.getElementById("connect").click();
+  await waitFor(() => !doc.getElementById("workspace").hidden, "连接失败");
+  assert(writes === 0 && doc.getElementById("status").textContent.includes("未保存") &&
+    doc.getElementById("message").textContent.includes("统一为 TEXT"), "已有快照转换应等待手动保存");
+  doc.querySelector("#table-list button").click();
+  assert([...doc.querySelectorAll("#grid-head th small")].every(node => node.textContent === "TEXT"), "已有列类型未统一");
+  doc.getElementById("save").click();
+  await waitFor(() => writes === 1, "已有快照保存失败");
+  assert(saved.tables[0].columns.every(column => column.type === "TEXT") &&
+    JSON.stringify(saved.tables[0].rows) === '[["7","64.5","",null]]', "已有数值或空值转换错误");
+  let name = "Imported_4700";
+  win.initSqlJs = async () => ({ Database: class {
+    prepare(query) {
+      let stepped = false;
+      return { step() { if (stepped) return false; stepped = true; return true; },
+        get() { return query.startsWith("SELECT name") ? [name] : [7n, 64.5, "", null]; }, free() {} };
+    }
+    exec() { return [{ values: [
+      [0, "Length", "INTEGER", 0, null, 0, 0], [1, "Ratio", "REAL", 0, null, 0, 0],
+      [2, "Empty", "TEXT(255)", 0, null, 0, 0], [3, "Null", "", 0, null, 0, 0]
+    ] }]; }
+    close() {}
+  } });
+  const upload = id => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array([0])], "fixture.db"));
+    const input = doc.getElementById(id);
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  upload("database-file");
+  await waitFor(() => doc.getElementById("message").textContent.includes("导入 1 张表"), "SQLite 整库导入失败");
+  doc.getElementById("save").click();
+  await waitFor(() => writes === 2, "SQLite 整库保存失败");
+  assert(saved.tables[0].columns.every(column => column.type === "TEXT") &&
+    JSON.stringify(saved.tables[0].rows) === '[["7","64.5","",null]]', "SQLite 整库转换错误");
+  name = "Single_4700";
+  win.prompt = () => name;
+  upload("table-file");
+  await waitFor(() => doc.getElementById("message").textContent.includes("已导入表 Single_4700"), "SQLite 单表导入失败");
+  doc.getElementById("save").click();
+  await waitFor(() => writes === 3, "SQLite 单表保存失败");
+  assert(saved.tables[1].columns.every(column => column.type === "TEXT") &&
+    JSON.stringify(saved.tables[1].rows) === '[["7","64.5","",null]]', "SQLite 单表转换错误");
+  result.textContent = "PASS: 已有快照和 SQLite 导入统一 TEXT";
+  result.dataset.status = "pass";
+} catch (error) {
+  result.textContent = `FAIL: ${error.stack}`;
+  result.dataset.status = "fail";
+  console.error(error);
+}
+</script>
+</html>

@@ -28,6 +28,21 @@ function canDiscard() {
     confirm("当前有未保存的修改，确定放弃吗？");
 }
 
+function normalizeTextTables(tables) {
+  let changed = false;
+  for (const table of tables) {
+    for (const column of table.columns) {
+      if (column.type !== "TEXT") { column.type = "TEXT"; changed = true; }
+    }
+    for (const row of table.rows) {
+      row.forEach((value, index) => {
+        if (typeof value === "number") { row[index] = String(value); changed = true; }
+      });
+    }
+  }
+  return changed;
+}
+
 function setBusy(busy) {
   $("workspace").inert = busy;
   $("connect").disabled = busy;
@@ -119,7 +134,8 @@ function render() {
           if (parsed !== null && typeof parsed !== "string" &&
               (typeof parsed !== "number" || !Number.isFinite(parsed) ||
                (Number.isInteger(parsed) && !Number.isSafeInteger(parsed)))) throw new Error();
-          row[columnIndex] = parsed;
+          row[columnIndex] = typeof parsed === "number" ? String(parsed) : parsed;
+          input.value = JSON.stringify(row[columnIndex]);
           input.removeAttribute("aria-invalid");
           input.style.borderColor = "";
           dirty = true;
@@ -185,6 +201,7 @@ async function readSqlite(file) {
       } finally { rowsStatement.free(); }
       tables.push({ name, columns, rows });
     }
+    normalizeTextTables(tables);
     return tables;
   } finally { db.close(); }
 }
@@ -260,12 +277,12 @@ $("connect").onclick = async () => {
     if (loaded.version !== 1 || !Array.isArray(loaded.tables)) throw new Error("接口返回的数据库格式无效。");
     database = loaded;
     selected = null;
-    dirty = false;
+    dirty = normalizeTextTables(database.tables);
     $("token").value = "";
     $("workspace").hidden = false;
     $("disconnect").disabled = false;
     render();
-    message("连接成功。", true);
+    message(dirty ? "连接成功，已有数据已统一为 TEXT；请检查后保存到 KV。" : "连接成功。", true);
   } catch (error) {
     token = "";
     database = { version: 1, tables: [] };
