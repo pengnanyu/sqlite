@@ -103,7 +103,7 @@ export default {
       if (url.searchParams.has("all")) {
         const sessionUrl = new URL(url);
         sessionUrl.pathname = "/api/session";
-        const auth = await usersApi(request, sessionUrl, env, authorized);
+        const auth = await usersApi(request, sessionUrl, env, authorized, true);
         if (request.method === "OPTIONS" || !auth.ok) return auth;
       }
       return searchProtocols(request, url);

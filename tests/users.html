@@ -124,12 +124,18 @@ try {
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 403, "cloud read permission not enforced");
   const secondDevice = await (await login(aliceName, alicePassword)).json();
   assert((await call("/api/session", "GET", null, alice.token)).status === 409, "recent mismatch should report synchronization");
+  assert((await call("/api/protocol?all=1", "GET", null, alice.token)).ok,
+    "valid recently signed token cannot download public protocols while session syncs");
+  assert((await call("/api/protocol?all=1", "GET", null, alice.token.slice(0, -1) + "x")).status === 401,
+    "forged pending token downloaded protocols");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 409, "earlier login can still read configurations");
   assert((await call("/api/session", "GET", null, secondDevice.token)).ok, "latest login rejected");
   const originalNow = Date.now;
   try {
     Date.now = () => originalNow() + 301000;
     assert((await call("/api/session", "GET", null, alice.token)).status === 401, "earlier login did not expire after sync window");
+    assert((await call("/api/protocol?all=1", "GET", null, alice.token)).status === 401,
+      "superseded session downloaded protocols after sync window");
   } finally { Date.now = originalNow; }
   await create(aliceName, "新", false);
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, secondDevice.token)).status === 401, "disabled session accepted");

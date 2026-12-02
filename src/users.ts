@@ -87,7 +87,7 @@ async function authenticated(request, kv) {
   return ages.some(age => age >= 0 && age < syncWindow) ? sessionPending : null;
 }
 
-export async function usersApi(request, url, env, adminAuthorized) {
+export async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol = false) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   const kv = new EdgeKV({ namespace });
   try {
@@ -160,7 +160,9 @@ export async function usersApi(request, url, env, adminAuthorized) {
     if (url.pathname === "/api/session") {
       if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
       const auth = await authenticated(request, kv);
-      if (auth === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
+      if (auth === sessionPending) return allowPendingProtocol
+        ? reply({ protocolSyncPending: true })
+        : reply({ error: "Session synchronization in progress" }, 409);
       return auth ? reply(auth) : reply({ error: "Unauthorized" }, 401);
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
