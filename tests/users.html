@@ -58,6 +58,7 @@ try {
   assert((await login(aliceName, "wrong")).status === 401, "wrong password accepted");
   const alice = await (await login(aliceName, alicePassword)).json();
   const bob = await (await login("bob", bobPassword)).json();
+  assert((await call("/api/session", "GET", null, alice.token)).ok, "active session rejected");
   assert((await login("legacy", "p")).ok, "existing single-character password account failed");
   assert(store.has("account-v1:legacy"), "legacy account storage changed");
   assert((await login("not-an-account", "p")).status === 401, "nonexistent account accepted");
@@ -66,6 +67,13 @@ try {
   assert(fake1.salt === fake2.salt, "nonexistent account salt changed between requests");
   const valid = await challenge(aliceName);
   const proof = await loginProof(alicePassword, valid.salt, valid.challenge);
+  const tokenParts = alice.token.split(".");
+  tokenParts[1] = String(Number(tokenParts[1]) + 86400000);
+  const payload = tokenParts.slice(0, 4).join(".");
+  const hash = await passwordHash(alicePassword, valid.salt);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(hash), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const extendedSignature = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload))), byte => byte.toString(16).padStart(2, "0")).join("");
+  assert((await call("/api/session", "GET", null, `${payload}.${extendedSignature}`)).status === 401, "extended session accepted");
   const parts = valid.challenge.split(".");
   parts[1] = "1";
   assert((await call("/api/login", "POST", { name: aliceName, action: "login", challenge: parts.join("."), proof })).status === 401, "expired challenge accepted");
@@ -80,8 +88,17 @@ try {
   assert((await (await call("/api/configurations?model=DC24S_7041", "GET", null, alice.token)).json()).records.length === 0, "cross-model leak");
   assert((await call("/api/configurations?model=DC24S_7041", "POST", { name: "wrong model", data }, alice.token)).status === 400, "model mismatch accepted");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token.slice(0, -1) + "x")).status === 401, "forged session accepted");
+  const secondDevice = await (await login(aliceName, alicePassword)).json();
+  assert((await call("/api/session", "GET", null, alice.token)).status === 409, "recent mismatch should report synchronization");
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 409, "earlier login can still read configurations");
+  assert((await call("/api/session", "GET", null, secondDevice.token)).ok, "latest login rejected");
+  const originalNow = Date.now;
+  try {
+    Date.now = () => originalNow() + 301000;
+    assert((await call("/api/session", "GET", null, alice.token)).status === 401, "earlier login did not expire after sync window");
+  } finally { Date.now = originalNow; }
   await create(aliceName, "新", false);
-  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 401, "disabled session accepted");
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, secondDevice.token)).status === 401, "disabled session accepted");
   assert((await login(aliceName, "新")).status === 401, "disabled account accepted");
   output.dataset.status = "pass";
   output.textContent = "PASS: authentication, isolation, model and session checks";

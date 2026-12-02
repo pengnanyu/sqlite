@@ -1,6 +1,9 @@
 const namespace = "sqlite-online-db";
 const encoder = new TextEncoder();
 const limit = 512000;
+const sessionLifetime = 8 * 60 * 60 * 1000;
+const syncWindow = 5 * 60 * 1000;
+const sessionPending = Symbol("session pending");
 const cors = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
@@ -58,14 +61,18 @@ async function account(kv, name) {
 
 async function authenticated(request, kv) {
   const bearer = request.headers.get("Authorization");
-  const match = bearer && /^Bearer ([A-Za-z0-9_-]+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(bearer);
+  const match = bearer && /^Bearer ([A-Za-z0-9_-]+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(bearer);
   if (!match) return null;
   const name = decodeName(match[1]);
   if (!validName(name) || Number(match[2]) <= Date.now()) return null;
-  const payload = `${match[1]}.${match[2]}.${match[3]}`;
+  const payload = `${match[1]}.${match[2]}.${match[3]}.${match[4]}`;
   const user = await account(kv, name);
-  return user && user.enabled === true && /^[0-9a-f]{64}$/.test(user.hash) && equal(user.revision, match[3]) &&
-    equal(await signature(payload, user.hash), match[4]) ? name : null;
+  if (!user || user.enabled !== true || !/^[0-9a-f]{64}$/.test(user.hash) || !equal(user.revision, match[3]) ||
+      !equal(await signature(payload, user.hash), match[5])) return null;
+  const active = await kv.get(`session-v1:${await userId(name)}`, { type: "text" });
+  if (equal(active, `${match[4]}.${match[2]}`)) return name;
+  const age = Date.now() - (Number(match[2]) - sessionLifetime);
+  return age >= 0 && age < syncWindow ? sessionPending : null;
 }
 
 export async function usersApi(request, url, env, adminAuthorized) {
@@ -119,12 +126,23 @@ export async function usersApi(request, url, env, adminAuthorized) {
           !equal(match[4], await signature(`challenge:${match[1]}.${match[2]}.${match[3]}`, user.revision)) ||
           !equal(input.proof, await signature(`proof:${input.challenge}`, user.hash)))
         return reply({ error: "Login failed" }, 401);
-      const payload = `${encodeName(input.name)}.${Date.now() + 8 * 60 * 60 * 1000}.${user.revision}`;
-      return reply({ token: `${payload}.${await signature(payload, user.hash)}`, permissions: ["cloud-config"], name: input.name });
+      const session = randomHex(16);
+      const expires = Date.now() + sessionLifetime;
+      const payload = `${encodeName(input.name)}.${expires}.${user.revision}.${session}`;
+      const token = `${payload}.${await signature(payload, user.hash)}`;
+      await kv.put(`session-v1:${await userId(input.name)}`, `${session}.${expires}`);
+      return reply({ token, permissions: ["cloud-config"], name: input.name });
+    }
+    if (url.pathname === "/api/session") {
+      if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
+      const name = await authenticated(request, kv);
+      if (name === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
+      return name ? reply({ name, permissions: ["cloud-config"] }) : reply({ error: "Unauthorized" }, 401);
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
     const name = await authenticated(request, kv);
+    if (name === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
     if (!name) return reply({ error: "Unauthorized" }, 401);
     const model = url.searchParams.get("model");
     if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
