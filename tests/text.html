@@ -5,6 +5,7 @@
 <pre id="result">运行中</pre>
 <iframe id="site" src="../public/index.html" hidden></iframe>
 <script type="module">
+import { passwordHash } from "../public/user-crypto.js";
 const result = document.getElementById("result");
 const frame = document.getElementById("site");
 const assert = (condition, text) => { if (!condition) throw new Error(text); };
@@ -25,8 +26,13 @@ try {
       { name: "Empty", type: "TEXT(255)" }, { name: "Null", type: "" }
     ], rows: [[7, 64.5, "", null]]
   }] };
-  let saved, writes = 0;
+  let saved, writes = 0, savedUser, failUser = false;
   win.fetch = async (url, options) => {
+    if (url === "/api/users" && options.method === "POST") {
+      if (failUser) return new Response("Error: resource limit", { status: 599 });
+      savedUser = JSON.parse(options.body);
+      return new Response('{"ok":true}', { headers: { "Content-Type": "application/json" } });
+    }
     if (url !== "/api/database") throw new Error("意外的请求");
     if (options.method === "PUT") { saved = JSON.parse(options.body); writes++; }
     return new Response(JSON.stringify(options.method === "GET" ? existing : { ok: true }),
@@ -78,6 +84,17 @@ try {
   await waitFor(() => writes === 3, "SQLite 单表保存失败");
   assert(saved.tables[1].columns.every(column => column.type === "TEXT") &&
     JSON.stringify(saved.tables[1].rows) === '[["7","64.5","",null]]', "SQLite 单表转换错误");
+  doc.getElementById("user-name").value = "测试.@";
+  doc.getElementById("user-password").value = "密!";
+  doc.getElementById("user-form").requestSubmit();
+  await waitFor(() => savedUser, "用户保存请求未发送");
+  assert(savedUser.name === "测试.@" && !("password" in savedUser) &&
+    savedUser.hash === await passwordHash("密!", savedUser.salt), "用户密码未在浏览器正确处理");
+  await waitFor(() => doc.getElementById("message").textContent.includes("用户已保存"), "用户保存结果未显示");
+  failUser = true;
+  doc.getElementById("user-password").value = "密!";
+  doc.getElementById("user-form").requestSubmit();
+  await waitFor(() => doc.getElementById("message").textContent.includes("599"), "非 JSON 错误未显示 HTTP 状态");
   result.textContent = "PASS: 已有快照和 SQLite 导入统一 TEXT";
   result.dataset.status = "pass";
 } catch (error) {

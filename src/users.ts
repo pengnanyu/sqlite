@@ -1,6 +1,5 @@
 const namespace = "sqlite-online-db";
 const encoder = new TextEncoder();
-const iterations = 600000;
 const limit = 512000;
 const cors = {
   "Content-Type": "application/json; charset=utf-8",
@@ -15,7 +14,6 @@ const validName = name => typeof name === "string" && name.length > 0 &&
 const legacyName = name => /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
 const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), byte => byte.toString(16).padStart(2, "0")).join("");
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
-const unhex = value => new Uint8Array(value.match(/../g).map(part => parseInt(part, 16)));
 
 async function userId(name) {
   return legacyName(name) ? name : `u:${hex(await crypto.subtle.digest("SHA-256", encoder.encode(name)))}`;
@@ -33,11 +31,6 @@ function decodeName(encoded) {
   } catch {
     return null;
   }
-}
-
-async function passwordHash(password, salt) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unhex(salt), iterations }, key, 256));
 }
 
 function equal(left, right) {
@@ -92,11 +85,12 @@ export async function usersApi(request, url, env, adminAuthorized) {
       }
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!validName(input.name) || typeof input.password !== "string" || !input.password.length ||
-          typeof input.enabled !== "boolean")
+      if (!validName(input.name) || typeof input.salt !== "string" || !/^[0-9a-f]{32}$/.test(input.salt) ||
+          typeof input.hash !== "string" || !/^[0-9a-f]{64}$/.test(input.hash) || typeof input.enabled !== "boolean")
         return reply({ error: "Invalid user or password" }, 400);
-      const salt = randomHex(16);
-      const user = { salt, hash: await passwordHash(input.password, salt), revision: randomHex(16), enabled: input.enabled };
+      const user = { salt: input.salt, hash: input.hash, revision: randomHex(16), enabled: input.enabled };
+      if (await kv.get("account-fake-salt-secret-v1", { type: "text" }) == null)
+        await kv.put("account-fake-salt-secret-v1", randomHex(32));
       const index = await kv.get("account-index-v1", { type: "text" });
       const names = index == null ? [] : JSON.parse(index);
       if (!names.includes(input.name)) names.push(input.name);
@@ -107,11 +101,24 @@ export async function usersApi(request, url, env, adminAuthorized) {
     if (url.pathname === "/api/login") {
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!validName(input.name) || typeof input.password !== "string" || !input.password.length)
-        return reply({ error: "Login failed" }, 401);
+      if (!validName(input.name)) return reply({ error: "Login failed" }, 401);
       const user = await account(kv, input.name);
-      const hash = await passwordHash(input.password, user?.salt || "00000000000000000000000000000000");
-      if (!user || !user.enabled || !equal(user.hash, hash)) return reply({ error: "Login failed" }, 401);
+      if (input.action === "challenge") {
+        const secret = user ? user.revision :
+          await kv.get("account-fake-salt-secret-v1", { type: "text" }) || randomHex(32);
+        const salt = user ? user.salt : (await signature(`salt:${input.name}`, secret)).slice(0, 32);
+        const nameHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(input.name)));
+        const payload = `${nameHash}.${Date.now() + 120000}.${randomHex(16)}`;
+        return reply({ salt, challenge: `${payload}.${await signature(`challenge:${payload}`, secret)}` });
+      }
+      const match = typeof input.challenge === "string" &&
+        /^([0-9a-f]{64})\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(input.challenge);
+      if (input.action !== "login" || !user || !user.enabled || !match ||
+          Number(match[2]) <= Date.now() || Number(match[2]) > Date.now() + 120000 ||
+          !equal(match[1], hex(await crypto.subtle.digest("SHA-256", encoder.encode(input.name)))) ||
+          !equal(match[4], await signature(`challenge:${match[1]}.${match[2]}.${match[3]}`, user.revision)) ||
+          !equal(input.proof, await signature(`proof:${input.challenge}`, user.hash)))
+        return reply({ error: "Login failed" }, 401);
       const payload = `${encodeName(input.name)}.${Date.now() + 8 * 60 * 60 * 1000}.${user.revision}`;
       return reply({ token: `${payload}.${await signature(payload, user.hash)}`, permissions: ["cloud-config"], name: input.name });
     }

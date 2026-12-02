@@ -1,5 +1,7 @@
 "use strict";
 
+import { newSalt, passwordHash } from "./user-crypto.js?v=users-cpu-20261202";
+
 const $ = id => document.getElementById(id);
 const MAX_BYTES = 1700000;
 const PAGE_SIZE = 25;
@@ -316,7 +318,8 @@ async function usersApi(method, body) {
     method, headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body, cache: "no-store"
   });
-  const result = await response.json();
+  let result;
+  try { result = await response.json(); } catch { throw new Error(`接口返回无效响应（${response.status}）`); }
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
 }
@@ -333,7 +336,9 @@ $("user-form").onsubmit = async event => {
   if (!confirm(`保存账户 ${name}？已有账户将重设密码并使原登录失效。`)) return;
   setBusy(true);
   try {
-    await usersApi("POST", JSON.stringify({ name, password: $("user-password").value, enabled: $("user-enabled").checked }));
+    const salt = newSalt();
+    const hash = await passwordHash($("user-password").value, salt);
+    await usersApi("POST", JSON.stringify({ name, salt, hash, enabled: $("user-enabled").checked }));
     $("user-password").value = "";
     message("用户已保存；其他节点可能暂时仍显示旧数据。", true);
   } catch (error) { message(`保存用户失败：${error.message}`); }

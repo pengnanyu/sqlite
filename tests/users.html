@@ -3,6 +3,7 @@
 <title>User storage tests</title>
 <pre id="result">Running</pre>
 <script type="module">
+import { newSalt, passwordHash, loginProof } from "../public/user-crypto.js";
 const output = document.getElementById("result");
 const assert = (condition, text) => { if (!condition) throw new Error(text); };
 try {
@@ -23,28 +24,54 @@ try {
     async put(key, value) { store.set(key, value); }
   };
   const env = { ADMIN_TOKEN: "admin-test" };
-  const call = (path, method, data, token) => {
+  const call = async (path, method, data, token) => {
     const url = new URL(path, location.origin);
     const request = new Request(url, { method, headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(data ? { "Content-Type": "application/json" } : {})
     }, ...(data ? { body: JSON.stringify(data) } : {}) });
-    return worker.fetch(request, {}, env);
+    Object.defineProperty(crypto.subtle, "deriveBits", { configurable: true, value() { throw new Error("Server performed password derivation"); } });
+    try { return await worker.fetch(request, {}, env); }
+    finally { delete crypto.subtle.deriveBits; }
+  };
+  const create = async (name, password, enabled = true) => {
+    const salt = newSalt();
+    return call("/api/users", "POST", { name, salt, hash: await passwordHash(password, salt), enabled }, env.ADMIN_TOKEN);
+  };
+  const challenge = async name => (await (await call("/api/login", "POST", { name, action: "challenge" })).json());
+  const login = async (name, password) => {
+    const { salt, challenge: value } = await challenge(name);
+    const proof = await loginProof(password, salt, value);
+    return call("/api/login", "POST", { name, action: "login", challenge: value, proof });
   };
   assert((await call("/api/users", "POST", { name: "alice", password: "example-password-a", enabled: true })).status === 401, "unauthorized admin");
   const aliceName = "用户.@ + Alice";
   const alicePassword = "密!";
   const bobPassword = "x".repeat(150);
-  for (const [name, password] of [[aliceName, alicePassword], ["bob", bobPassword], ["legacy", "p"]]) {
-    assert((await call("/api/users", "POST", { name, password, enabled: true }, env.ADMIN_TOKEN)).ok, "create account");
+  for (const [name, password] of [[aliceName, alicePassword], ["bob", bobPassword]]) {
+    assert((await create(name, password)).ok, "create account");
   }
+  const legacySalt = "0123456789abcdef0123456789abcdef";
+  store.set("account-v1:legacy", JSON.stringify({ salt: legacySalt, hash: await passwordHash("p", legacySalt), revision: "a".repeat(32), enabled: true }));
   assert(!JSON.stringify([...store]).includes(alicePassword), "plaintext password stored");
   assert((await call("/api/users", "POST", { name: "empty", password: "", enabled: true }, env.ADMIN_TOKEN)).status === 400, "empty password accepted");
-  assert((await call("/api/login", "POST", { name: aliceName, password: "wrong" })).status === 401, "wrong password accepted");
-  const alice = await (await call("/api/login", "POST", { name: aliceName, password: alicePassword })).json();
-  const bob = await (await call("/api/login", "POST", { name: "bob", password: bobPassword })).json();
-  assert((await call("/api/login", "POST", { name: "legacy", password: "p" })).ok, "single-character password failed");
+  assert((await login(aliceName, "wrong")).status === 401, "wrong password accepted");
+  const alice = await (await login(aliceName, alicePassword)).json();
+  const bob = await (await login("bob", bobPassword)).json();
+  assert((await login("legacy", "p")).ok, "existing single-character password account failed");
   assert(store.has("account-v1:legacy"), "legacy account storage changed");
+  assert((await login("not-an-account", "p")).status === 401, "nonexistent account accepted");
+  const fake1 = await challenge("not-an-account");
+  const fake2 = await challenge("not-an-account");
+  assert(fake1.salt === fake2.salt, "nonexistent account salt changed between requests");
+  const valid = await challenge(aliceName);
+  const proof = await loginProof(alicePassword, valid.salt, valid.challenge);
+  const parts = valid.challenge.split(".");
+  parts[1] = "1";
+  assert((await call("/api/login", "POST", { name: aliceName, action: "login", challenge: parts.join("."), proof })).status === 401, "expired challenge accepted");
+  assert((await call("/api/login", "POST", { name: "bob", action: "login", challenge: valid.challenge, proof })).status === 401, "challenge accepted for another user");
+  parts[1] = String(Date.now() + 120000);
+  assert((await call("/api/login", "POST", { name: aliceName, action: "login", challenge: parts.join("."), proof })).status === 401, "tampered challenge accepted");
   assert(alice.permissions.includes("cloud-config") && bob.token !== alice.token, "permissions or sessions missing");
   const data = { format: "BMS Studio parameters", version: 1, protocol: "DC24S_7030", groups: [{ id: "x", fields: [] }] };
   assert((await call("/api/configurations?model=DC24S_7030", "POST", { name: "test", data }, alice.token)).ok, "save failed");
@@ -53,9 +80,9 @@ try {
   assert((await (await call("/api/configurations?model=DC24S_7041", "GET", null, alice.token)).json()).records.length === 0, "cross-model leak");
   assert((await call("/api/configurations?model=DC24S_7041", "POST", { name: "wrong model", data }, alice.token)).status === 400, "model mismatch accepted");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token.slice(0, -1) + "x")).status === 401, "forged session accepted");
-  await call("/api/users", "POST", { name: aliceName, password: "新", enabled: false }, env.ADMIN_TOKEN);
+  await create(aliceName, "新", false);
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 401, "disabled session accepted");
-  assert((await call("/api/login", "POST", { name: aliceName, password: "新" })).status === 401, "disabled account accepted");
+  assert((await login(aliceName, "新")).status === 401, "disabled account accepted");
   output.dataset.status = "pass";
   output.textContent = "PASS: authentication, isolation, model and session checks";
 } catch (error) {
