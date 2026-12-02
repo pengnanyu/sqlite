@@ -4,6 +4,9 @@ const limit = 512000;
 const sessionLifetime = 8 * 60 * 60 * 1000;
 const syncWindow = 5 * 60 * 1000;
 const sessionPending = Symbol("session pending");
+const permissionNames = ["device_read", "parameter_write", "cloud_read", "cloud_write",
+  "device_switch", "calibration", "restart", "debug_send", "clock_sync"];
+const defaultPermissions = ["device_read", "cloud_read"];
 const cors = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
@@ -17,6 +20,14 @@ const validName = name => typeof name === "string" && name.length > 0 &&
 const legacyName = name => /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
 const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), byte => byte.toString(16).padStart(2, "0")).join("");
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
+const validPermissions = value => Array.isArray(value) && value.every(item => permissionNames.includes(item)) &&
+  new Set(value).size === value.length;
+
+function permissionsFor(user) {
+  if (user.permissions === undefined) return [...defaultPermissions];
+  if (!validPermissions(user.permissions)) throw new Error("Stored user permissions are invalid");
+  return user.permissions;
+}
 
 async function userId(name) {
   return legacyName(name) ? name : `u:${hex(await crypto.subtle.digest("SHA-256", encoder.encode(name)))}`;
@@ -70,7 +81,7 @@ async function authenticated(request, kv) {
   if (!user || user.enabled !== true || !/^[0-9a-f]{64}$/.test(user.hash) || !equal(user.revision, match[3]) ||
       !equal(await signature(payload, user.hash), match[5])) return null;
   const active = await kv.get(`session-v1:${await userId(name)}`, { type: "text" });
-  if (equal(active, `${match[4]}.${match[2]}`)) return name;
+  if (equal(active, `${match[4]}.${match[2]}`)) return { name, permissions: permissionsFor(user) };
   const age = Date.now() - (Number(match[2]) - sessionLifetime);
   return age >= 0 && age < syncWindow ? sessionPending : null;
 }
@@ -86,16 +97,28 @@ export async function usersApi(request, url, env, adminAuthorized) {
         const names = index == null ? [] : JSON.parse(index);
         const users = await Promise.all(names.map(async name => {
           const user = await account(kv, name);
-          return user ? { name, enabled: user.enabled } : null;
+          return user ? { name, enabled: user.enabled, permissions: permissionsFor(user) } : null;
         }));
         return reply({ users: users.filter(Boolean) });
       }
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!validName(input.name) || typeof input.salt !== "string" || !/^[0-9a-f]{32}$/.test(input.salt) ||
-          typeof input.hash !== "string" || !/^[0-9a-f]{64}$/.test(input.hash) || typeof input.enabled !== "boolean")
+      if (!input || !validName(input.name) || typeof input.enabled !== "boolean" ||
+          (input.permissions !== undefined && !validPermissions(input.permissions)))
         return reply({ error: "Invalid user or password" }, 400);
-      const user = { salt: input.salt, hash: input.hash, revision: randomHex(16), enabled: input.enabled };
+      const previous = await account(kv, input.name);
+      const passwordChanged = input.salt !== undefined || input.hash !== undefined;
+      if ((!previous && !passwordChanged) || (passwordChanged &&
+          (typeof input.salt !== "string" || !/^[0-9a-f]{32}$/.test(input.salt) ||
+           typeof input.hash !== "string" || !/^[0-9a-f]{64}$/.test(input.hash))))
+        return reply({ error: "Invalid user or password" }, 400);
+      const user = {
+        salt: passwordChanged ? input.salt : previous.salt,
+        hash: passwordChanged ? input.hash : previous.hash,
+        revision: passwordChanged || !previous || previous.enabled !== input.enabled ? randomHex(16) : previous.revision,
+        enabled: input.enabled,
+        permissions: input.permissions === undefined ? (previous ? permissionsFor(previous) : [...defaultPermissions]) : input.permissions
+      };
       if (await kv.get("account-fake-salt-secret-v1", { type: "text" }) == null)
         await kv.put("account-fake-salt-secret-v1", randomHex(32));
       const index = await kv.get("account-index-v1", { type: "text" });
@@ -131,24 +154,26 @@ export async function usersApi(request, url, env, adminAuthorized) {
       const payload = `${encodeName(input.name)}.${expires}.${user.revision}.${session}`;
       const token = `${payload}.${await signature(payload, user.hash)}`;
       await kv.put(`session-v1:${await userId(input.name)}`, `${session}.${expires}`);
-      return reply({ token, permissions: ["cloud-config"], name: input.name });
+      return reply({ token, permissions: permissionsFor(user), name: input.name });
     }
     if (url.pathname === "/api/session") {
       if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
-      const name = await authenticated(request, kv);
-      if (name === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
-      return name ? reply({ name, permissions: ["cloud-config"] }) : reply({ error: "Unauthorized" }, 401);
+      const auth = await authenticated(request, kv);
+      if (auth === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
+      return auth ? reply(auth) : reply({ error: "Unauthorized" }, 401);
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
-    const name = await authenticated(request, kv);
-    if (name === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
-    if (!name) return reply({ error: "Unauthorized" }, 401);
+    const auth = await authenticated(request, kv);
+    if (auth === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
+    if (!auth) return reply({ error: "Unauthorized" }, 401);
+    if (!auth.permissions.includes(request.method === "GET" ? "cloud_read" : "cloud_write"))
+      return reply({ error: "Forbidden" }, 403);
     const model = url.searchParams.get("model");
     if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
         !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
     const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-    const key = `configs-v1:${await userId(name)}:${modelHash}`;
+    const key = `configs-v1:${await userId(auth.name)}:${modelHash}`;
     const stored = await kv.get(key, { type: "text" });
     const records = stored == null ? [] : JSON.parse(stored);
     if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");

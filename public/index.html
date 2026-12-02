@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>协议数据库管理</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=permissions-20261202">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script type="module" src="app.js?v=users-cpu-20261202"></script>
+  <script type="module" src="app.js?v=permissions-20261202"></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -23,14 +23,27 @@
     <div id="workspace" hidden>
       <section class="card">
         <h2>用户类 · 登录账户</h2>
-        <p class="hint">账户与协议表分开保存。手工创建或重设账户；修改可能在其他节点延迟生效。账号和密码均可使用任意字符，不能为空。</p>
+        <p class="hint">账户与协议表分开保存。选择已有账户可修改状态和权限；密码留空则保持不变。密码只保存哈希，无法查看原密码。修改可能在其他节点延迟生效。</p>
         <form id="user-form" class="login">
+          <label>账户 <select id="user-select"><option value="">新建账户</option></select></label>
           <label>账号 <input id="user-name" autocomplete="off" required></label>
           <label>密码 <input id="user-password" type="password" autocomplete="new-password" required></label>
+          <label><input id="user-show-password" type="checkbox"> 显示输入的密码</label>
           <label><input id="user-enabled" type="checkbox" checked> 启用</label>
+          <fieldset class="user-permissions"><legend>功能权限</legend>
+            <label><input type="checkbox" name="permission" value="device_read" checked> 设备读取</label>
+            <label><input type="checkbox" name="permission" value="parameter_write"> 参数写入</label>
+            <label><input type="checkbox" name="permission" value="cloud_read" checked> 云配置读取</label>
+            <label><input type="checkbox" name="permission" value="cloud_write"> 云配置保存</label>
+            <label><input type="checkbox" name="permission" value="device_switch"> 充放电开关</label>
+            <label><input type="checkbox" name="permission" value="calibration"> 零点及电压电流校准</label>
+            <label><input type="checkbox" name="permission" value="restart"> BMS 重启</label>
+            <label><input type="checkbox" name="permission" value="debug_send"> 通信调试发送</label>
+            <label><input type="checkbox" name="permission" value="clock_sync"> 自动校时</label>
+          </fieldset>
           <button type="submit">保存用户</button><button type="button" class="secondary" id="users-refresh">刷新用户列表</button>
         </form>
-        <p id="user-list" class="hint"></p>
+        <p class="hint">设备权限仅约束本网页；其他串口软件仍可直接操作设备。通信调试可发送任意帧，可能绕过其他设备权限。</p>
       </section>
       <section class="card toolbar">
         <div><h2>协议类 · 数据库</h2><p id="summary"></p></div>

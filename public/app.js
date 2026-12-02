@@ -11,6 +11,7 @@ let selected = null;
 let page = 0;
 let dirty = false;
 let sqlPromise;
+let users = [];
 
 function message(text, success = false) {
   $("message").textContent = text;
@@ -285,6 +286,7 @@ $("connect").onclick = async () => {
     $("disconnect").disabled = false;
     render();
     message(dirty ? "连接成功，已有数据已统一为 TEXT；请检查后保存到 KV。" : "连接成功。", true);
+    void refreshUsers();
   } catch (error) {
     token = "";
     database = { version: 1, tables: [] };
@@ -307,7 +309,9 @@ $("disconnect").onclick = () => {
   dirty = false;
   $("workspace").hidden = true;
   $("user-password").value = "";
-  $("user-list").textContent = "";
+  users = [];
+  renderUserList("");
+  editUser("");
   $("disconnect").disabled = true;
   render();
   message("已断开连接。", true);
@@ -324,22 +328,62 @@ async function usersApi(method, body) {
   return result;
 }
 
-$("users-refresh").onclick = async () => {
+function renderUserList(selected) {
+  const options = [new Option("新建账户", "")];
+  for (const user of users) options.push(new Option(`${user.name} (${user.enabled ? "启用" : "停用"})`, user.name));
+  $("user-select").replaceChildren(...options);
+  $("user-select").value = users.some(user => user.name === selected) ? selected : "";
+}
+
+function editUser(name) {
+  const user = users.find(item => item.name === name);
+  $("user-name").value = user ? user.name : "";
+  $("user-name").readOnly = Boolean(user);
+  $("user-password").value = "";
+  $("user-show-password").checked = false;
+  $("user-password").type = "password";
+  $("user-password").required = !user;
+  $("user-password").placeholder = user ? "留空保持原密码" : "请输入新密码";
+  $("user-enabled").checked = user ? user.enabled : true;
+  const permissions = user ? user.permissions : ["device_read", "cloud_read"];
+  document.querySelectorAll('input[name="permission"]').forEach(input => { input.checked = permissions.includes(input.value); });
+}
+
+async function refreshUsers() {
   try {
     const result = await usersApi("GET");
-    $("user-list").textContent = result.users.map(user => `${user.name} (${user.enabled ? "启用" : "停用"})`).join("、") || "暂无用户。";
+    if (!Array.isArray(result.users) || result.users.some(user => !user || typeof user.name !== "string" ||
+        typeof user.enabled !== "boolean" || !Array.isArray(user.permissions))) throw new Error("用户列表格式无效。");
+    const selected = $("user-select").value;
+    users = result.users;
+    renderUserList(selected);
+    if (selected && $("user-select").value !== selected) {
+      editUser("");
+      message("所选账户未出现在最新列表中；同步可能尚未完成。");
+    }
   } catch (error) { message(`读取用户失败：${error.message}`); }
-};
+}
+$("users-refresh").onclick = () => { void refreshUsers(); };
+$("user-select").onchange = () => editUser($("user-select").value);
+$("user-show-password").onchange = () => { $("user-password").type = $("user-show-password").checked ? "text" : "password"; };
 $("user-form").onsubmit = async event => {
   event.preventDefault();
   const name = $("user-name").value;
-  if (!confirm(`保存账户 ${name}？已有账户将重设密码并使原登录失效。`)) return;
+  const password = $("user-password").value;
+  if (!confirm(password ? `保存账户 ${name}？重设密码会使原登录失效。` : `保存账户 ${name} 的状态和权限？`)) return;
   setBusy(true);
   try {
-    const salt = newSalt();
-    const hash = await passwordHash($("user-password").value, salt);
-    await usersApi("POST", JSON.stringify({ name, salt, hash, enabled: $("user-enabled").checked }));
-    $("user-password").value = "";
+    const enabled = $("user-enabled").checked;
+    const permissions = [...document.querySelectorAll('input[name="permission"]:checked')].map(input => input.value);
+    const input = { name, enabled, permissions };
+    if (password) {
+      input.salt = newSalt();
+      input.hash = await passwordHash(password, input.salt);
+    }
+    await usersApi("POST", JSON.stringify(input));
+    users = [...users.filter(user => user.name !== name), { name, enabled, permissions }];
+    renderUserList(name);
+    editUser(name);
     message("用户已保存；其他节点可能暂时仍显示旧数据。", true);
   } catch (error) { message(`保存用户失败：${error.message}`); }
   finally { setBusy(false); }

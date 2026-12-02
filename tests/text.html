@@ -26,11 +26,13 @@ try {
       { name: "Empty", type: "TEXT(255)" }, { name: "Null", type: "" }
     ], rows: [[7, 64.5, "", null]]
   }] };
-  let saved, writes = 0, savedUser, failUser = false;
+  let saved, writes = 0, savedUser, userWrites = 0, failUser = false;
   win.fetch = async (url, options) => {
+    if (url === "/api/users" && options.method === "GET") return new Response('{"users":[]}', { headers: { "Content-Type": "application/json" } });
     if (url === "/api/users" && options.method === "POST") {
       if (failUser) return new Response("Error: resource limit", { status: 599 });
       savedUser = JSON.parse(options.body);
+      userWrites++;
       return new Response('{"ok":true}', { headers: { "Content-Type": "application/json" } });
     }
     if (url !== "/api/database") throw new Error("意外的请求");
@@ -86,11 +88,21 @@ try {
     JSON.stringify(saved.tables[1].rows) === '[["7","64.5","",null]]', "SQLite 单表转换错误");
   doc.getElementById("user-name").value = "测试.@";
   doc.getElementById("user-password").value = "密!";
+  doc.getElementById("user-show-password").click();
+  assert(doc.getElementById("user-password").type === "text", "无法查看输入的密码");
   doc.getElementById("user-form").requestSubmit();
   await waitFor(() => savedUser, "用户保存请求未发送");
   assert(savedUser.name === "测试.@" && !("password" in savedUser) &&
     savedUser.hash === await passwordHash("密!", savedUser.salt), "用户密码未在浏览器正确处理");
   await waitFor(() => doc.getElementById("message").textContent.includes("用户已保存"), "用户保存结果未显示");
+  assert(doc.getElementById("user-select").value === "测试.@" && !doc.getElementById("user-password").required,
+    "已保存的用户不能编辑");
+  doc.querySelector('input[name="permission"][value="parameter_write"]').checked = true;
+  doc.getElementById("user-form").requestSubmit();
+  await waitFor(() => userWrites === 2, "权限修改请求未发送");
+  assert(!("hash" in savedUser) && !("salt" in savedUser) && savedUser.permissions.includes("parameter_write"),
+    "不修改密码时未保留原密码或权限");
+  await waitFor(() => !doc.getElementById("workspace").inert, "权限保存未结束");
   failUser = true;
   doc.getElementById("user-password").value = "密!";
   doc.getElementById("user-form").requestSubmit();

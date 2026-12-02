@@ -34,9 +34,9 @@ try {
     try { return await worker.fetch(request, {}, env); }
     finally { delete crypto.subtle.deriveBits; }
   };
-  const create = async (name, password, enabled = true) => {
+  const create = async (name, password, enabled = true, permissions = ["device_read", "cloud_read", "cloud_write"]) => {
     const salt = newSalt();
-    return call("/api/users", "POST", { name, salt, hash: await passwordHash(password, salt), enabled }, env.ADMIN_TOKEN);
+    return call("/api/users", "POST", { name, salt, hash: await passwordHash(password, salt), enabled, permissions }, env.ADMIN_TOKEN);
   };
   const challenge = async name => (await (await call("/api/login", "POST", { name, action: "challenge" })).json());
   const login = async (name, password) => {
@@ -51,6 +51,9 @@ try {
   for (const [name, password] of [[aliceName, alicePassword], ["bob", bobPassword]]) {
     assert((await create(name, password)).ok, "create account");
   }
+  const listed = await (await call("/api/users", "GET", null, env.ADMIN_TOKEN)).json();
+  assert(listed.users.some(user => user.name === aliceName && user.permissions.includes("cloud_write")) &&
+    !JSON.stringify(listed).includes("hash") && !JSON.stringify(listed).includes("salt"), "user list exposes credentials or loses permissions");
   const legacySalt = "0123456789abcdef0123456789abcdef";
   store.set("account-v1:legacy", JSON.stringify({ salt: legacySalt, hash: await passwordHash("p", legacySalt), revision: "a".repeat(32), enabled: true }));
   assert(!JSON.stringify([...store]).includes(alicePassword), "plaintext password stored");
@@ -59,7 +62,9 @@ try {
   const alice = await (await login(aliceName, alicePassword)).json();
   const bob = await (await login("bob", bobPassword)).json();
   assert((await call("/api/session", "GET", null, alice.token)).ok, "active session rejected");
-  assert((await login("legacy", "p")).ok, "existing single-character password account failed");
+  const legacy = await login("legacy", "p");
+  assert(legacy.ok && (await legacy.json()).permissions.join(",") === "device_read,cloud_read",
+    "existing account did not receive read-only permissions");
   assert(store.has("account-v1:legacy"), "legacy account storage changed");
   assert((await login("not-an-account", "p")).status === 401, "nonexistent account accepted");
   const fake1 = await challenge("not-an-account");
@@ -80,7 +85,7 @@ try {
   assert((await call("/api/login", "POST", { name: "bob", action: "login", challenge: valid.challenge, proof })).status === 401, "challenge accepted for another user");
   parts[1] = String(Date.now() + 120000);
   assert((await call("/api/login", "POST", { name: aliceName, action: "login", challenge: parts.join("."), proof })).status === 401, "tampered challenge accepted");
-  assert(alice.permissions.includes("cloud-config") && bob.token !== alice.token, "permissions or sessions missing");
+  assert(alice.permissions.includes("cloud_write") && bob.token !== alice.token, "permissions or sessions missing");
   const data = { format: "BMS Studio parameters", version: 1, protocol: "DC24S_7030", groups: [{ id: "x", fields: [] }] };
   assert((await call("/api/configurations?model=DC24S_7030", "POST", { name: "test", data }, alice.token)).ok, "save failed");
   assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).json()).records.length === 1, "own config missing");
@@ -88,6 +93,13 @@ try {
   assert((await (await call("/api/configurations?model=DC24S_7041", "GET", null, alice.token)).json()).records.length === 0, "cross-model leak");
   assert((await call("/api/configurations?model=DC24S_7041", "POST", { name: "wrong model", data }, alice.token)).status === 400, "model mismatch accepted");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token.slice(0, -1) + "x")).status === 401, "forged session accepted");
+  assert((await call("/api/users", "POST", { name: aliceName, enabled: true, permissions: ["device_read", "cloud_read"] }, env.ADMIN_TOKEN)).ok, "permission edit without password failed");
+  assert((await call("/api/configurations?model=DC24S_7030", "POST", { name: "denied", data }, alice.token)).status === 403, "cloud write permission not enforced");
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).ok, "password-preserving edit invalidated session");
+  assert(!(await (await call("/api/session", "GET", null, alice.token)).json()).permissions.includes("cloud_write"), "updated permissions missing");
+  assert((await call("/api/users", "POST", { name: aliceName, enabled: true, permissions: ["invalid"] }, env.ADMIN_TOKEN)).status === 400, "invalid permission accepted");
+  assert((await call("/api/users", "POST", { name: aliceName, enabled: true, permissions: ["device_read", "cloud_write"] }, env.ADMIN_TOKEN)).ok, "permission reconfiguration failed");
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 403, "cloud read permission not enforced");
   const secondDevice = await (await login(aliceName, alicePassword)).json();
   assert((await call("/api/session", "GET", null, alice.token)).status === 409, "recent mismatch should report synchronization");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 409, "earlier login can still read configurations");
