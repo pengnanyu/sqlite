@@ -10,11 +10,30 @@ const cors = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
 };
 const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: cors });
-const userKey = name => `account-v1:${name}`;
-const validName = name => typeof name === "string" && /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
+const validName = name => typeof name === "string" && name.length > 0 &&
+  new TextDecoder("utf-8").decode(encoder.encode(name)) === name;
+const legacyName = name => /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
 const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), byte => byte.toString(16).padStart(2, "0")).join("");
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
 const unhex = value => new Uint8Array(value.match(/../g).map(part => parseInt(part, 16)));
+
+async function userId(name) {
+  return legacyName(name) ? name : `u:${hex(await crypto.subtle.digest("SHA-256", encoder.encode(name)))}`;
+}
+
+function encodeName(name) {
+  return btoa(Array.from(encoder.encode(name), byte => String.fromCharCode(byte)).join(""))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeName(encoded) {
+  try {
+    const raw = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(raw, char => char.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
 
 async function passwordHash(password, salt) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -40,29 +59,28 @@ async function body(request, max) {
 }
 
 async function account(kv, name) {
-  const value = await kv.get(userKey(name), { type: "text" });
+  const value = await kv.get(`account-v1:${await userId(name)}`, { type: "text" });
   return value == null ? null : JSON.parse(value);
 }
 
-async function authenticated(request, kv, secret) {
+async function authenticated(request, kv) {
   const bearer = request.headers.get("Authorization");
-  const match = bearer && /^Bearer ([a-z0-9_-]+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(bearer);
-  if (!match || !validName(match[1])) return null;
+  const match = bearer && /^Bearer ([A-Za-z0-9_-]+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(bearer);
+  if (!match) return null;
+  const name = decodeName(match[1]);
+  if (!validName(name) || Number(match[2]) <= Date.now()) return null;
   const payload = `${match[1]}.${match[2]}.${match[3]}`;
-  if (!equal(await signature(payload, secret), match[4]) || Number(match[2]) <= Date.now()) return null;
-  const user = await account(kv, match[1]);
-  return user && user.enabled === true && equal(user.revision, match[3]) ? match[1] : null;
+  const user = await account(kv, name);
+  return user && user.enabled === true && /^[0-9a-f]{64}$/.test(user.hash) && equal(user.revision, match[3]) &&
+    equal(await signature(payload, user.hash), match[4]) ? name : null;
 }
 
 export async function usersApi(request, url, env, adminAuthorized) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  if (!env || typeof env.USER_SESSION_SECRET !== "string" || env.USER_SESSION_SECRET.length < 32 ||
-      env.AUTH_RATE_LIMIT_READY !== "true")
-    return reply({ error: "User authentication is not configured" }, 503);
   const kv = new EdgeKV({ namespace });
   try {
     if (url.pathname === "/api/users") {
-      if (!await adminAuthorized(request, env.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
+      if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (request.method === "GET") {
         const index = await kv.get("account-index-v1", { type: "text" });
         const names = index == null ? [] : JSON.parse(index);
@@ -74,38 +92,38 @@ export async function usersApi(request, url, env, adminAuthorized) {
       }
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!validName(input.name) || typeof input.password !== "string" || input.password.length < 12 ||
-          input.password.length > 128 || typeof input.enabled !== "boolean")
+      if (!validName(input.name) || typeof input.password !== "string" || !input.password.length ||
+          typeof input.enabled !== "boolean")
         return reply({ error: "Invalid user or password" }, 400);
       const salt = randomHex(16);
       const user = { salt, hash: await passwordHash(input.password, salt), revision: randomHex(16), enabled: input.enabled };
       const index = await kv.get("account-index-v1", { type: "text" });
       const names = index == null ? [] : JSON.parse(index);
       if (!names.includes(input.name)) names.push(input.name);
-      await kv.put(userKey(input.name), JSON.stringify(user));
+      await kv.put(`account-v1:${await userId(input.name)}`, JSON.stringify(user));
       await kv.put("account-index-v1", JSON.stringify(names));
       return reply({ ok: true });
     }
     if (url.pathname === "/api/login") {
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!validName(input.name) || typeof input.password !== "string" || input.password.length > 128)
+      if (!validName(input.name) || typeof input.password !== "string" || !input.password.length)
         return reply({ error: "Login failed" }, 401);
       const user = await account(kv, input.name);
       const hash = await passwordHash(input.password, user?.salt || "00000000000000000000000000000000");
       if (!user || !user.enabled || !equal(user.hash, hash)) return reply({ error: "Login failed" }, 401);
-      const payload = `${input.name}.${Date.now() + 8 * 60 * 60 * 1000}.${user.revision}`;
-      return reply({ token: `${payload}.${await signature(payload, env.USER_SESSION_SECRET)}`, permissions: ["cloud-config"], name: input.name });
+      const payload = `${encodeName(input.name)}.${Date.now() + 8 * 60 * 60 * 1000}.${user.revision}`;
+      return reply({ token: `${payload}.${await signature(payload, user.hash)}`, permissions: ["cloud-config"], name: input.name });
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
-    const name = await authenticated(request, kv, env.USER_SESSION_SECRET);
+    const name = await authenticated(request, kv);
     if (!name) return reply({ error: "Unauthorized" }, 401);
     const model = url.searchParams.get("model");
     if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
         !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
     const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-    const key = `configs-v1:${name}:${modelHash}`;
+    const key = `configs-v1:${await userId(name)}:${modelHash}`;
     const stored = await kv.get(key, { type: "text" });
     const records = stored == null ? [] : JSON.parse(stored);
     if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");

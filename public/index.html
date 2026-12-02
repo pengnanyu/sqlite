@@ -23,10 +23,10 @@
     <div id="workspace" hidden>
       <section class="card">
         <h2>用户类 · 登录账户</h2>
-        <p class="hint">账户与协议表分开保存。手工创建或重设账户；修改可能在其他节点延迟生效。账号只能包含小写字母、数字、下划线和连字符，密码至少 12 位。</p>
+        <p class="hint">账户与协议表分开保存。手工创建或重设账户；修改可能在其他节点延迟生效。账号和密码均可使用任意字符，不能为空。</p>
         <form id="user-form" class="login">
-          <label>账号 <input id="user-name" autocomplete="off" required minlength="3" maxlength="32" pattern="[a-z0-9][a-z0-9_-]{2,31}"></label>
-          <label>密码 <input id="user-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+          <label>账号 <input id="user-name" autocomplete="off" required></label>
+          <label>密码 <input id="user-password" type="password" autocomplete="new-password" required></label>
           <label><input id="user-enabled" type="checkbox" checked> 启用</label>
           <button type="submit">保存用户</button><button type="button" class="secondary" id="users-refresh">刷新用户列表</button>
         </form>
