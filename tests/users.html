@@ -86,6 +86,19 @@ try {
   const payload = tokenParts.slice(0, 4).join(".");
   const hash = await passwordHash(alicePassword, valid.salt);
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(hash), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const activeKey = [...store.keys()].find(item => item.startsWith("session-v1:") &&
+    store.get(item) === `${alice.token.split(".")[3]}.${alice.token.split(".")[1]}`);
+  assert(activeKey, "active session key missing");
+  const oldParts = alice.token.split(".");
+  oldParts[1] = String(Date.now() + 8 * 60 * 60 * 1000);
+  const oldPayload = oldParts.slice(0, 4).join(".");
+  const oldSignature = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(oldPayload))),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  store.set(activeKey, `${oldParts[3]}.${oldParts[1]}`);
+  const oldToken = `${oldPayload}.${oldSignature}`;
+  assert((await call("/api/session", "GET", null, oldToken)).ok, "legacy eight-hour session rejected");
+  store.set(activeKey, `${alice.token.split(".")[3]}.${alice.token.split(".")[1]}`);
+  assert((await call("/api/session", "GET", null, oldToken)).status === 409, "legacy session synchronization window lost");
   const extendedSignature = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload))), byte => byte.toString(16).padStart(2, "0")).join("");
   assert((await call("/api/session", "GET", null, `${payload}.${extendedSignature}`)).status === 401, "extended session accepted");
   const parts = valid.challenge.split(".");
