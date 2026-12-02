@@ -304,9 +304,40 @@ $("disconnect").onclick = () => {
   selected = null;
   dirty = false;
   $("workspace").hidden = true;
+  $("user-password").value = "";
+  $("user-list").textContent = "";
   $("disconnect").disabled = true;
   render();
   message("已断开连接。", true);
+};
+
+async function usersApi(method, body) {
+  const response = await fetch("/api/users", {
+    method, headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body, cache: "no-store"
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
+}
+
+$("users-refresh").onclick = async () => {
+  try {
+    const result = await usersApi("GET");
+    $("user-list").textContent = result.users.map(user => `${user.name} (${user.enabled ? "启用" : "停用"})`).join("、") || "暂无用户。";
+  } catch (error) { message(`读取用户失败：${error.message}`); }
+};
+$("user-form").onsubmit = async event => {
+  event.preventDefault();
+  const name = $("user-name").value;
+  if (!confirm(`保存账户 ${name}？已有账户将重设密码并使原登录失效。`)) return;
+  setBusy(true);
+  try {
+    await usersApi("POST", JSON.stringify({ name, password: $("user-password").value, enabled: $("user-enabled").checked }));
+    $("user-password").value = "";
+    message("用户已保存；其他节点可能暂时仍显示旧数据。", true);
+  } catch (error) { message(`保存用户失败：${error.message}`); }
+  finally { setBusy(false); }
 };
 
 $("database-file").onchange = async event => {

@@ -1,3 +1,5 @@
+import { usersApi } from "./users";
+
 const NAMESPACE = "sqlite-online-db";
 const KEY = "database-snapshot";
 const MAX_BYTES = 1700000;
@@ -91,6 +93,9 @@ function validate(database) {
 export default {
   async fetch(request, context, env) {
     const url = new URL(request.url);
+    if (["/api/users", "/api/login", "/api/configurations"].includes(url.pathname)) {
+      return usersApi(request, url, env, authorized);
+    }
     if (url.pathname === "/api/protocol" || (url.pathname === "/" && url.searchParams.has("search"))) {
       return searchProtocols(request, url);
     }

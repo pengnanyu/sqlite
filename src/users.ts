@@ -1,0 +1,129 @@
+const namespace = "sqlite-online-db";
+const encoder = new TextEncoder();
+const iterations = 600000;
+const limit = 512000;
+const cors = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "no-store",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: cors });
+const userKey = name => `account-v1:${name}`;
+const validName = name => typeof name === "string" && /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
+const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), byte => byte.toString(16).padStart(2, "0")).join("");
+const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
+const unhex = value => new Uint8Array(value.match(/../g).map(part => parseInt(part, 16)));
+
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unhex(salt), iterations }, key, 256));
+}
+
+function equal(left, right) {
+  if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
+  let different = 0;
+  for (let i = 0; i < left.length; i++) different |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return different === 0;
+}
+
+async function signature(payload, secret) {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(payload)));
+}
+
+async function body(request, max) {
+  const text = await request.text();
+  if (encoder.encode(text).length > max) throw new RangeError("Request too large");
+  return JSON.parse(text);
+}
+
+async function account(kv, name) {
+  const value = await kv.get(userKey(name), { type: "text" });
+  return value == null ? null : JSON.parse(value);
+}
+
+async function authenticated(request, kv, secret) {
+  const bearer = request.headers.get("Authorization");
+  const match = bearer && /^Bearer ([a-z0-9_-]+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(bearer);
+  if (!match || !validName(match[1])) return null;
+  const payload = `${match[1]}.${match[2]}.${match[3]}`;
+  if (!equal(await signature(payload, secret), match[4]) || Number(match[2]) <= Date.now()) return null;
+  const user = await account(kv, match[1]);
+  return user && user.enabled === true && equal(user.revision, match[3]) ? match[1] : null;
+}
+
+export async function usersApi(request, url, env, adminAuthorized) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  if (!env || typeof env.USER_SESSION_SECRET !== "string" || env.USER_SESSION_SECRET.length < 32 ||
+      env.AUTH_RATE_LIMIT_READY !== "true")
+    return reply({ error: "User authentication is not configured" }, 503);
+  const kv = new EdgeKV({ namespace });
+  try {
+    if (url.pathname === "/api/users") {
+      if (!await adminAuthorized(request, env.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
+      if (request.method === "GET") {
+        const index = await kv.get("account-index-v1", { type: "text" });
+        const names = index == null ? [] : JSON.parse(index);
+        const users = await Promise.all(names.map(async name => {
+          const user = await account(kv, name);
+          return user ? { name, enabled: user.enabled } : null;
+        }));
+        return reply({ users: users.filter(Boolean) });
+      }
+      if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+      const input = await body(request, 4096);
+      if (!validName(input.name) || typeof input.password !== "string" || input.password.length < 12 ||
+          input.password.length > 128 || typeof input.enabled !== "boolean")
+        return reply({ error: "Invalid user or password" }, 400);
+      const salt = randomHex(16);
+      const user = { salt, hash: await passwordHash(input.password, salt), revision: randomHex(16), enabled: input.enabled };
+      const index = await kv.get("account-index-v1", { type: "text" });
+      const names = index == null ? [] : JSON.parse(index);
+      if (!names.includes(input.name)) names.push(input.name);
+      await kv.put(userKey(input.name), JSON.stringify(user));
+      await kv.put("account-index-v1", JSON.stringify(names));
+      return reply({ ok: true });
+    }
+    if (url.pathname === "/api/login") {
+      if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+      const input = await body(request, 4096);
+      if (!validName(input.name) || typeof input.password !== "string" || input.password.length > 128)
+        return reply({ error: "Login failed" }, 401);
+      const user = await account(kv, input.name);
+      const hash = await passwordHash(input.password, user?.salt || "00000000000000000000000000000000");
+      if (!user || !user.enabled || !equal(user.hash, hash)) return reply({ error: "Login failed" }, 401);
+      const payload = `${input.name}.${Date.now() + 8 * 60 * 60 * 1000}.${user.revision}`;
+      return reply({ token: `${payload}.${await signature(payload, env.USER_SESSION_SECRET)}`, permissions: ["cloud-config"], name: input.name });
+    }
+    if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
+    if (request.method !== "GET" && request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+    const name = await authenticated(request, kv, env.USER_SESSION_SECRET);
+    if (!name) return reply({ error: "Unauthorized" }, 401);
+    const model = url.searchParams.get("model");
+    if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
+        !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
+    const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
+    const key = `configs-v1:${name}:${modelHash}`;
+    const stored = await kv.get(key, { type: "text" });
+    const records = stored == null ? [] : JSON.parse(stored);
+    if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
+    if (request.method === "GET") return reply({ model, records });
+    const input = await body(request, limit);
+    if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.length > 100 ||
+        !input.data || input.data.format !== "BMS Studio parameters" || input.data.version !== 1 ||
+        input.data.protocol !== model || !Array.isArray(input.data.groups) || !input.data.groups.length)
+      return reply({ error: "Invalid configuration" }, 400);
+    records.push({ id: randomHex(16), name: input.name.trim(), savedAt: new Date().toISOString(), data: input.data });
+    const value = JSON.stringify(records);
+    if (encoder.encode(value).length > limit) return reply({ error: "Configuration storage limit exceeded" }, 413);
+    await kv.put(key, value);
+    return reply({ ok: true });
+  } catch (error) {
+    if (error instanceof SyntaxError) return reply({ error: "Invalid JSON" }, 400);
+    if (error instanceof RangeError) return reply({ error: "Request too large" }, 413);
+    console.error("User KV operation failed", error);
+    return reply({ error: "User storage operation failed" }, 500);
+  }
+}

@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>User storage tests</title>
+<pre id="result">Running</pre>
+<script type="module">
+const output = document.getElementById("result");
+const assert = (condition, text) => { if (!condition) throw new Error(text); };
+try {
+  const source = await (await fetch("../src/users.ts")).text();
+  const blob = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const { usersApi } = await import(blob);
+  URL.revokeObjectURL(blob);
+  window.__testUsersApi = usersApi;
+  const built = await fetch("../dist/_worker.js");
+  const indexSource = built.ok ? await built.text() : (await (await fetch("../src/index.ts")).text()).replace(
+    'import { usersApi } from "./users";', "const usersApi = globalThis.__testUsersApi;");
+  const indexBlob = URL.createObjectURL(new Blob([indexSource], { type: "text/javascript" }));
+  const worker = (await import(indexBlob)).default;
+  URL.revokeObjectURL(indexBlob);
+  const store = new Map();
+  window.EdgeKV = class {
+    async get(key) { return store.get(key); }
+    async put(key, value) { store.set(key, value); }
+  };
+  const env = { ADMIN_TOKEN: "admin-test", USER_SESSION_SECRET: "test-secret-at-least-32-characters-long", AUTH_RATE_LIMIT_READY: "true" };
+  assert((await worker.fetch(new Request(location.origin + "/api/login", { method: "POST" }), {}, {})).status === 503,
+    "unconfigured authentication should be disabled");
+  const call = (path, method, data, token) => {
+    const url = new URL(path, location.origin);
+    const request = new Request(url, { method, headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(data ? { "Content-Type": "application/json" } : {})
+    }, ...(data ? { body: JSON.stringify(data) } : {}) });
+    return worker.fetch(request, {}, env);
+  };
+  assert((await call("/api/users", "POST", { name: "alice", password: "example-password-a", enabled: true })).status === 401, "unauthorized admin");
+  for (const [name, password] of [["alice", "example-password-a"], ["bob", "example-password-b"]]) {
+    assert((await call("/api/users", "POST", { name, password, enabled: true }, env.ADMIN_TOKEN)).ok, "create account");
+  }
+  assert(!JSON.stringify([...store]).includes("example-password-a"), "plaintext password stored");
+  assert((await call("/api/login", "POST", { name: "alice", password: "wrong" })).status === 401, "wrong password accepted");
+  const alice = await (await call("/api/login", "POST", { name: "alice", password: "example-password-a" })).json();
+  const bob = await (await call("/api/login", "POST", { name: "bob", password: "example-password-b" })).json();
+  assert(alice.permissions.includes("cloud-config") && bob.token !== alice.token, "permissions or sessions missing");
+  const data = { format: "BMS Studio parameters", version: 1, protocol: "DC24S_7030", groups: [{ id: "x", fields: [] }] };
+  assert((await call("/api/configurations?model=DC24S_7030", "POST", { name: "test", data }, alice.token)).ok, "save failed");
+  assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).json()).records.length === 1, "own config missing");
+  assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, bob.token)).json()).records.length === 0, "cross-user leak");
+  assert((await (await call("/api/configurations?model=DC24S_7041", "GET", null, alice.token)).json()).records.length === 0, "cross-model leak");
+  assert((await call("/api/configurations?model=DC24S_7041", "POST", { name: "wrong model", data }, alice.token)).status === 400, "model mismatch accepted");
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token.slice(0, -1) + "x")).status === 401, "forged session accepted");
+  await call("/api/users", "POST", { name: "alice", password: "new-password-value", enabled: false }, env.ADMIN_TOKEN);
+  assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).status === 401, "disabled session accepted");
+  assert((await call("/api/login", "POST", { name: "alice", password: "new-password-value" })).status === 401, "disabled account accepted");
+  output.dataset.status = "pass";
+  output.textContent = "PASS: authentication, isolation, model and session checks";
+} catch (error) {
+  output.dataset.status = "fail";
+  output.textContent = `FAIL: ${error.stack}`;
+  console.error(error);
+}
+</script>
