@@ -1,7 +1,8 @@
 const namespace = "sqlite-online-db";
 const encoder = new TextEncoder();
 const limit = 512000;
-const sessionLifetime = 8 * 60 * 60 * 1000;
+const sessionLifetime = 30 * 24 * 60 * 60 * 1000;
+const legacySessionLifetime = 8 * 60 * 60 * 1000;
 const syncWindow = 5 * 60 * 1000;
 const sessionPending = Symbol("session pending");
 const permissionNames = ["device_read", "parameter_write", "cloud_read", "cloud_write",
@@ -82,8 +83,8 @@ async function authenticated(request, kv) {
       !equal(await signature(payload, user.hash), match[5])) return null;
   const active = await kv.get(`session-v1:${await userId(name)}`, { type: "text" });
   if (equal(active, `${match[4]}.${match[2]}`)) return { name, permissions: permissionsFor(user) };
-  const age = Date.now() - (Number(match[2]) - sessionLifetime);
-  return age >= 0 && age < syncWindow ? sessionPending : null;
+  const ages = [sessionLifetime, legacySessionLifetime].map(lifetime => Date.now() - (Number(match[2]) - lifetime));
+  return ages.some(age => age >= 0 && age < syncWindow) ? sessionPending : null;
 }
 
 export async function usersApi(request, url, env, adminAuthorized) {

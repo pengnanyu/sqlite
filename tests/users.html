@@ -61,6 +61,15 @@ try {
   assert((await login(aliceName, "wrong")).status === 401, "wrong password accepted");
   const alice = await (await login(aliceName, alicePassword)).json();
   const bob = await (await login("bob", bobPassword)).json();
+  assert(Number(alice.token.split(".")[1]) - Date.now() > 29 * 86400000, "new sessions are not long-lived");
+  const protocolTable = name => ({ name, columns: [{ name: "value", type: "TEXT" }], rows: [["value"]] });
+  store.set("database-snapshot", JSON.stringify({ version: 1, tables: [
+    protocolTable("DC24S_7030"), protocolTable("DC24S_7041"), protocolTable("private")
+  ] }));
+  const allProtocols = await call("/api/protocol?all=1", "GET", null, alice.token);
+  assert(allProtocols.ok && (await allProtocols.json()).tables.length === 2, "authenticated protocol download failed or leaked other tables");
+  assert((await call("/api/protocol?all=1&search=7030", "GET", null, alice.token)).status === 400,
+    "mixed protocol download parameters accepted");
   assert((await call("/api/session", "GET", null, alice.token)).ok, "active session rejected");
   const legacy = await login("legacy", "p");
   assert(legacy.ok && (await legacy.json()).permissions.join(",") === "device_read,cloud_read",

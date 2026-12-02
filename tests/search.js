@@ -1,6 +1,13 @@
 const source = await globalThis.fetch("../src/index.ts");
 if (!source.ok) throw new Error(`Failed to load edge function: ${source.status}`);
-const moduleUrl = URL.createObjectURL(new Blob([await source.text()], { type: "text/javascript" }));
+const usersSource = await globalThis.fetch("../src/users.ts");
+if (!usersSource.ok) throw new Error(`Failed to load user API: ${usersSource.status}`);
+const usersUrl = URL.createObjectURL(new Blob([await usersSource.text()], { type: "text/javascript" }));
+globalThis.__testUsersApi = (await import(usersUrl)).usersApi;
+URL.revokeObjectURL(usersUrl);
+const workerSource = (await source.text()).replace(
+  'import { usersApi } from "./users";', "const usersApi = globalThis.__testUsersApi;");
+const moduleUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
 const { default: handler } = await import(moduleUrl);
 URL.revokeObjectURL(moduleUrl);
 
@@ -34,6 +41,7 @@ try {
     assert(response.headers.get("access-control-allow-origin") === "*", "跨域查询未启用");
     assert(response.headers.get("cache-control") === "no-store", "查询结果不应缓存");
   }
+  assert((await fetch("/api/protocol?all=1")).status === 401, "全量下载必须验证登录");
   assert((await fetch("/?search=703")).status === 404, "版本不能部分匹配");
   assert((await fetch("/?search=7030&search=70301")).status === 400, "重复参数应拒绝");
   assert((await fetch("/?search=")).status === 400, "空版本应拒绝");

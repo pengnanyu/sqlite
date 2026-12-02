@@ -29,7 +29,9 @@ async function searchProtocols(request, url) {
   }
   if (request.method !== "GET") return searchReply({ error: "Method not allowed" }, 405);
   const searches = url.searchParams.getAll("search");
-  if (searches.length !== 1 || !/^[A-Za-z0-9-]{1,100}$/.test(searches[0])) {
+  const all = url.searchParams.getAll("all");
+  if (!(all.length === 1 && all[0] === "1" && searches.length === 0) &&
+      !(all.length === 0 && searches.length === 1 && /^[A-Za-z0-9-]{1,100}$/.test(searches[0]))) {
     return searchReply({ error: "Invalid protocol version" }, 400);
   }
   try {
@@ -40,10 +42,11 @@ async function searchProtocols(request, url) {
     if (!validate(database)) throw new Error("Stored snapshot is invalid");
     const tables = database.tables.filter(table => {
       const parts = table.name.split("_");
-      return parts.length >= 2 && parts[0].length > 0 && parts[1] === searches[0];
+      return parts.length >= 2 && parts[0].length > 0 &&
+        (all.length ? /^[0-9A-F]{4}$/.test(parts[1]) : parts[1] === searches[0]);
     });
     if (!tables.length) return searchReply({ error: "Protocol version not found", search: searches[0] }, 404);
-    return searchReply({ version: 1, search: searches[0], tables });
+    return searchReply(all.length ? { version: 1, tables } : { version: 1, search: searches[0], tables });
   } catch (error) {
     console.error("Protocol search KV operation failed", error);
     return searchReply({ error: "Database storage operation failed" }, 500);
@@ -97,6 +100,12 @@ export default {
       return usersApi(request, url, env, authorized);
     }
     if (url.pathname === "/api/protocol" || (url.pathname === "/" && url.searchParams.has("search"))) {
+      if (url.searchParams.has("all")) {
+        const sessionUrl = new URL(url);
+        sessionUrl.pathname = "/api/session";
+        const auth = await usersApi(request, sessionUrl, env, authorized);
+        if (request.method === "OPTIONS" || !auth.ok) return auth;
+      }
       return searchProtocols(request, url);
     }
     if (url.pathname === "/") {
