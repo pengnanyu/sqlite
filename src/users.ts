@@ -12,12 +12,15 @@ const sessionPending = Symbol("session pending");
 const permissionNames = ["device_read", "parameter_write", "cloud_read", "cloud_write",
   "device_switch", "calibration", "restart", "debug_send", "clock_sync"];
 const defaultPermissions = ["device_read", "cloud_read"];
+// 允许的方法必须覆盖实际用到的动词：DELETE 会先发 OPTIONS 预检，
+// 这里漏写 DELETE 时浏览器直接拒绝真正请求，前端只看到 Failed to fetch。
 const cors = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Max-Age": "86400"
 };
 const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: cors });
 const validName = name => typeof name === "string" && name.length > 0 &&
