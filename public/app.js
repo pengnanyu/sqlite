@@ -90,6 +90,8 @@ function render() {
       selected = table;
       page = 0;
       render();
+      // 换表后必须回到第一行，否则会停在上一张表的滚动位置。
+      scrollGridToTop();
     };
     list.append(button);
   }

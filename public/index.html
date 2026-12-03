@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>协议数据库管理</title>
-  <link rel="stylesheet" href="style.css?v=compact-20261203e">
+  <link rel="stylesheet" href="style.css?v=compact3-20261203">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
   <script type="module" src="app.js?v=layout-20261203b"></script>
   <script src="login.js" defer></script>
@@ -98,42 +98,37 @@
       </section>
 
       <section class="page" id="page-database" role="tabpanel" aria-labelledby="tab-database" hidden>
-
-        <section class="card toolbar">
-          <div>
-            <h2>协议数据库</h2>
-            <p id="summary"></p>
-          </div>
-          <div class="actions">
-            <label class="button secondary">替换数据库<input id="database-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
-            <label class="button secondary">导入数据表<input id="table-file" type="file" accept=".db,.sqlite,.sqlite3,.csv,text/csv" hidden></label>
-            <button id="new-table" class="secondary">新建表</button>
-            <button id="save">保存到 KV</button>
-          </div>
-        </section>
-
         <section class="layout">
           <div class="card tables">
-            <h2>数据表</h2>
             <div id="table-list"></div>
           </div>
           <div class="card editor">
+            <!-- 页面标题、库信息与当前表标题合并成一行：
+                 左侧标出所处页面，分隔符后面是当前表，右侧放全部操作。 -->
             <div class="editor-heading">
-              <div>
-                <h2 id="table-title">选择数据表</h2>
-                <p id="table-info"></p>
+              <div class="heading-titles">
+                <span class="page-label">协议数据库</span>
+                <span id="summary" class="heading-meta"></span>
+                <span class="heading-sep" aria-hidden="true"></span>
+                <strong id="table-title">选择数据表</strong>
+                <span id="table-info" class="heading-meta"></span>
               </div>
               <div class="actions">
-                <button id="export-table" class="secondary" disabled>导出 CSV</button>
-                <button id="add-row" class="secondary" disabled>新增行</button>
-                <button id="delete-table" class="danger" disabled>删除表</button>
+                <label class="button secondary compact">替换库<input id="database-file" type="file" accept=".db,.sqlite,.sqlite3" hidden></label>
+                <label class="button secondary compact">导入表<input id="table-file" type="file" accept=".db,.sqlite,.sqlite3,.csv,text/csv" hidden></label>
+                <button id="new-table" class="secondary compact">新建表</button>
+                <button id="save" class="compact">保存到 KV</button>
+                <span class="heading-sep" aria-hidden="true"></span>
+                <button id="export-table" class="secondary compact" disabled>导出 CSV</button>
+                <button id="add-row" class="secondary compact" disabled>新增行</button>
+                <button id="delete-table" class="danger compact" disabled>删除表</button>
               </div>
             </div>
             <div class="grid-wrap"><table><thead id="grid-head"></thead><tbody id="grid-body"></tbody></table></div>
             <div class="pager">
-              <button id="previous" class="secondary">上一页</button>
+              <button id="previous" class="secondary compact">上一页</button>
               <span id="page-info"></span>
-              <button id="next" class="secondary">下一页</button>
+              <button id="next" class="secondary compact">下一页</button>
             </div>
           </div>
         </section>
