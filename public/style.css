@@ -99,11 +99,54 @@ body {
 header {
   background: var(--surface-header);
   color: var(--ink-on-dark);
-  padding: 14px max(var(--gap-5), calc((100vw - 1520px) / 2));
+  padding: 10px max(var(--gap-5), calc((100vw - 1520px) / 2));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--gap-4);
+}
+
+/* 连接控件并入页头：单行横排，窄屏可换行 */
+.header-connect {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.header-connect input {
+  width: 210px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .22);
+  color: var(--ink-on-dark);
+}
+
+.header-connect input::placeholder {
+  color: rgba(255, 255, 255, .45);
+}
+
+.header-connect input:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, .4);
+}
+
+.header-connect button {
+  min-height: 30px;
+  padding: 4px 13px;
+  font-size: 13px;
+}
+
+.header-connect .secondary {
+  background: rgba(255, 255, 255, .1);
+  border-color: rgba(255, 255, 255, .22);
+  color: var(--ink-on-dark-soft);
+}
+
+.header-connect .secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .18);
+  border-color: rgba(255, 255, 255, .35);
+  color: var(--ink-on-dark);
 }
 
 header h1 {
@@ -133,7 +176,7 @@ header h1 {
 main {
   max-width: 1520px;
   margin: 0 auto;
-  padding: var(--gap-5) var(--gap-5) 72px;
+  padding: var(--gap-3) var(--gap-5) 24px;
 }
 
 .notice {
@@ -151,8 +194,8 @@ main {
   background: var(--surface-card);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  padding: var(--gap-5);
-  margin-top: var(--gap-4);
+  padding: var(--gap-4);
+  margin-top: var(--gap-3);
   box-shadow: var(--shadow-card);
 }
 
@@ -314,7 +357,7 @@ button:disabled,
 .page-tabs {
   display: flex;
   gap: var(--gap-1);
-  margin-top: var(--gap-4);
+  margin-top: var(--gap-3);
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: thin;
@@ -355,9 +398,11 @@ button:disabled,
 .layout {
   display: grid;
   grid-template-columns: 250px minmax(0, 1fr);
-  /* 行高上限 720px：两栏同高，超出由各自内部滚动 */
-  grid-template-rows: 720px;
-  gap: var(--gap-4);
+  /* 高度跟随视口：页头与页卡越紧凑，这里能拿到的空间越大；
+     超出部分由两栏各自内部滚动，所以不会把页面撑长。 */
+  /* 行高按视口算，但允许压缩：minmax(0, X) 防止内容撑破 */
+  grid-template-rows: minmax(0, max(320px, calc(100vh - 316px)));
+  gap: var(--gap-3);
   align-items: stretch;
 }
 
@@ -510,7 +555,7 @@ td button {
 
 /* ------------------------------ 账户列表 ------------------------------ */
 .account-table-wrap {
-  max-height: 320px;
+  max-height: max(200px, calc(100vh - 420px));
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
