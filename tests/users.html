@@ -113,6 +113,35 @@ try {
   assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).json()).records.length === 1, "own config missing");
   assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, bob.token)).json()).records.length === 0, "cross-user leak");
   assert((await (await call("/api/configurations?model=DC24S_7041", "GET", null, alice.token)).json()).records.length === 0, "cross-model leak");
+  assert((await call("/api/organizations", "GET")).status === 401, "anonymous organization access allowed");
+  const orgAResponse = await call("/api/organizations", "POST", { name: "组织 A" }, env.ADMIN_TOKEN);
+  const orgA = (await orgAResponse.json()).organization;
+  const orgB = (await (await call("/api/organizations", "POST", { name: "组织 B" }, env.ADMIN_TOKEN)).json()).organization;
+  assert(orgAResponse.ok && orgA.id !== orgB.id, "organization creation failed");
+  assert((await call("/api/organizations", "POST", { name: "组织 A" }, env.ADMIN_TOKEN)).status === 409,
+    "duplicate organization accepted");
+  assert((await call("/api/users", "POST", { name: "bob", enabled: true, organization: "invalid" }, env.ADMIN_TOKEN)).status === 400,
+    "invalid organization accepted");
+  assert((await call("/api/users", "POST", { name: aliceName, enabled: true, organization: orgA.id }, env.ADMIN_TOKEN)).ok &&
+    (await call("/api/users", "POST", { name: "bob", enabled: true, organization: orgA.id }, env.ADMIN_TOKEN)).ok,
+    "organization assignment failed");
+  const shared = await (await call("/api/configurations?model=DC24S_7030", "GET", null, bob.token)).json();
+  assert(shared.records.length === 1 && shared.records[0].name === "test" && shared.records[0].owner === aliceName,
+    "existing configuration not visible within organization");
+  assert((await call("/api/configurations?model=DC24S_7030", "POST", { name: "bob config", data }, bob.token)).ok,
+    "organization member save failed");
+  const sharedAlice = await (await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).json();
+  assert(sharedAlice.records.length === 2 && new Set(sharedAlice.records.map(item => item.id)).size === 2,
+    "organization configurations missing or IDs collide");
+  assert((await call("/api/users", "POST", { name: "bob", enabled: true, organization: orgB.id }, env.ADMIN_TOKEN)).ok,
+    "organization reassignment failed");
+  const moved = await (await call("/api/configurations?model=DC24S_7030", "GET", null, bob.token)).json();
+  assert(moved.records.length === 1 && moved.records[0].name === "bob config", "cross-organization configuration leak");
+  assert((await (await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token)).json()).records.length === 1,
+    "previous organization can still see moved member data");
+  assert((await call("/api/users", "POST", { name: aliceName, enabled: true, organization: null }, env.ADMIN_TOKEN)).ok &&
+    (await call("/api/users", "POST", { name: "bob", enabled: true, organization: null }, env.ADMIN_TOKEN)).ok,
+    "removing organization failed");
   assert((await call("/api/configurations?model=DC24S_7041", "POST", { name: "wrong model", data }, alice.token)).status === 400, "model mismatch accepted");
   assert((await call("/api/configurations?model=DC24S_7030", "GET", null, alice.token.slice(0, -1) + "x")).status === 401, "forged session accepted");
   assert((await call("/api/users", "POST", { name: aliceName, enabled: true, permissions: ["device_read", "cloud_read"] }, env.ADMIN_TOKEN)).ok, "permission edit without password failed");

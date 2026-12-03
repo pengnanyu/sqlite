@@ -23,6 +23,21 @@ const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(len
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
 const validPermissions = value => Array.isArray(value) && value.every(item => permissionNames.includes(item)) &&
   new Set(value).size === value.length;
+const validOrganization = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+async function organizations(kv) {
+  const stored = await kv.get("organizations-v1", { type: "text" });
+  const list = stored == null ? [] : JSON.parse(stored);
+  if (!Array.isArray(list) || list.some(item => !item || !validOrganization(item.id) ||
+      typeof item.name !== "string" || !item.name.trim())) throw new Error("Stored organizations are invalid");
+  return list;
+}
+
+function organizationFor(user) {
+  if (user.organization === undefined || user.organization === null) return null;
+  if (!validOrganization(user.organization)) throw new Error("Stored organization is invalid");
+  return user.organization;
+}
 
 function permissionsFor(user) {
   if (user.permissions === undefined) return [...defaultPermissions];
@@ -82,7 +97,7 @@ async function authenticated(request, kv) {
   if (!user || user.enabled !== true || !/^[0-9a-f]{64}$/.test(user.hash) || !equal(user.revision, match[3]) ||
       !equal(await signature(payload, user.hash), match[5])) return null;
   const active = await kv.get(`session-v1:${await userId(name)}`, { type: "text" });
-  if (equal(active, `${match[4]}.${match[2]}`)) return { name, permissions: permissionsFor(user) };
+  if (equal(active, `${match[4]}.${match[2]}`)) return { name, permissions: permissionsFor(user), organization: organizationFor(user) };
   const ages = [sessionLifetime, legacySessionLifetime].map(lifetime => Date.now() - (Number(match[2]) - lifetime));
   return ages.some(age => age >= 0 && age < syncWindow) ? sessionPending : null;
 }
@@ -91,6 +106,22 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   const kv = new EdgeKV({ namespace });
   try {
+    if (url.pathname === "/api/organizations") {
+      if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
+      const list = await organizations(kv);
+      if (request.method === "GET") return reply({ organizations: list });
+      if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+      const input = await body(request, 4096);
+      if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 100)
+        return reply({ error: "Invalid organization name" }, 400);
+      const name = input.name.trim();
+      if (list.some(item => item.name.toLowerCase() === name.toLowerCase()))
+        return reply({ error: "Organization already exists" }, 409);
+      const organization = { id: randomHex(16), name };
+      list.push(organization);
+      await kv.put("organizations-v1", JSON.stringify(list));
+      return reply({ organization });
+    }
     if (url.pathname === "/api/users") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (request.method === "GET") {
@@ -98,7 +129,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         const names = index == null ? [] : JSON.parse(index);
         const users = await Promise.all(names.map(async name => {
           const user = await account(kv, name);
-          return user ? { name, enabled: user.enabled, permissions: permissionsFor(user) } : null;
+          return user ? { name, enabled: user.enabled, permissions: permissionsFor(user), organization: organizationFor(user) } : null;
         }));
         return reply({ users: users.filter(Boolean) });
       }
@@ -108,6 +139,10 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
           (input.permissions !== undefined && !validPermissions(input.permissions)))
         return reply({ error: "Invalid user or password" }, 400);
       const previous = await account(kv, input.name);
+      const organization = input.organization === undefined ? (previous ? organizationFor(previous) : null) : input.organization;
+      if (organization !== null && (!validOrganization(organization) ||
+          !(await organizations(kv)).some(item => item.id === organization)))
+        return reply({ error: "Invalid organization" }, 400);
       const passwordChanged = input.salt !== undefined || input.hash !== undefined;
       if ((!previous && !passwordChanged) || (passwordChanged &&
           (typeof input.salt !== "string" || !/^[0-9a-f]{32}$/.test(input.salt) ||
@@ -118,6 +153,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         hash: passwordChanged ? input.hash : previous.hash,
         revision: passwordChanged || !previous || previous.enabled !== input.enabled ? randomHex(16) : previous.revision,
         enabled: input.enabled,
+        organization,
         permissions: input.permissions === undefined ? (previous ? permissionsFor(previous) : [...defaultPermissions]) : input.permissions
       };
       if (await kv.get("account-fake-salt-secret-v1", { type: "text" }) == null)
@@ -155,7 +191,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       const payload = `${encodeName(input.name)}.${expires}.${user.revision}.${session}`;
       const token = `${payload}.${await signature(payload, user.hash)}`;
       await kv.put(`session-v1:${await userId(input.name)}`, `${session}.${expires}`);
-      return reply({ token, permissions: permissionsFor(user), name: input.name });
+      return reply({ token, permissions: permissionsFor(user), name: input.name, organization: organizationFor(user) });
     }
     if (url.pathname === "/api/session") {
       if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
@@ -180,7 +216,26 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     const stored = await kv.get(key, { type: "text" });
     const records = stored == null ? [] : JSON.parse(stored);
     if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
-    if (request.method === "GET") return reply({ model, records });
+    if (request.method === "GET") {
+      if (!auth.organization) return reply({ model, records });
+      const index = await kv.get("account-index-v1", { type: "text" });
+      const names = index == null ? [] : JSON.parse(index);
+      if (!Array.isArray(names) || names.some(name => !validName(name))) throw new Error("Stored account index is invalid");
+      const all = await Promise.all([...new Set([...names, auth.name])].map(async name => {
+        const user = await account(kv, name);
+        if (!user || organizationFor(user) !== auth.organization) return [];
+        const id = await userId(name);
+        const stored = name === auth.name ? null : await kv.get(`configs-v1:${id}:${modelHash}`, { type: "text" });
+        const value = name === auth.name ? records : stored == null ? [] : JSON.parse(stored);
+        if (!Array.isArray(value)) throw new Error("Stored configurations are invalid");
+        return value.map(record => {
+          if (!record || typeof record.id !== "string" || typeof record.name !== "string")
+            throw new Error("Stored configuration is invalid");
+          return { ...record, id: `${id}:${record.id}`, owner: name };
+        });
+      }));
+      return reply({ model, records: all.flat() });
+    }
     const input = await body(request, limit);
     if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.length > 100 ||
         !input.data || input.data.format !== "BMS Studio parameters" || input.data.version !== 1 ||

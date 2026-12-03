@@ -12,6 +12,7 @@ let page = 0;
 let dirty = false;
 let sqlPromise;
 let users = [];
+let organizations = [];
 
 function message(text, success = false) {
   $("message").textContent = text;
@@ -286,7 +287,8 @@ $("connect").onclick = async () => {
     $("disconnect").disabled = false;
     render();
     message(dirty ? "连接成功，已有数据已统一为 TEXT；请检查后保存到 KV。" : "连接成功。", true);
-    void refreshUsers();
+    await refreshOrganizations();
+    await refreshUsers();
   } catch (error) {
     token = "";
     database = { version: 1, tables: [] };
@@ -310,6 +312,8 @@ $("disconnect").onclick = () => {
   $("workspace").hidden = true;
   $("user-password").value = "";
   users = [];
+  organizations = [];
+  renderOrganizations();
   renderUserList("");
   editUser("");
   $("disconnect").disabled = true;
@@ -317,8 +321,8 @@ $("disconnect").onclick = () => {
   message("已断开连接。", true);
 };
 
-async function usersApi(method, body) {
-  const response = await fetch("/api/users", {
+async function adminApi(path, method, body) {
+  const response = await fetch(`/api/${path}`, {
     method, headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body, cache: "no-store"
   });
@@ -327,6 +331,45 @@ async function usersApi(method, body) {
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
 }
+
+function renderOrganizations(selected = "") {
+  const options = [new Option("未分配组织", "")];
+  for (const organization of organizations) options.push(new Option(organization.name, organization.id));
+  $("user-organization").replaceChildren(...options);
+  $("user-organization").value = selected;
+}
+
+async function refreshOrganizations() {
+  const result = await adminApi("organizations", "GET");
+  if (!Array.isArray(result.organizations) || result.organizations.some(item =>
+    !item || typeof item.id !== "string" || typeof item.name !== "string"))
+    throw new Error("组织列表格式无效。");
+  const selected = $("user-organization").value;
+  organizations = result.organizations;
+  renderOrganizations(selected);
+  if (selected && $("user-organization").value !== selected) throw new Error("所选组织未出现在最新列表中；同步可能尚未完成。");
+}
+
+$("organizations-refresh").onclick = async () => {
+  try { await refreshOrganizations(); message("组织列表已刷新。", true); }
+  catch (error) { message(`读取组织失败：${error.message}`); }
+};
+$("organization-form").onsubmit = async event => {
+  event.preventDefault();
+  const name = $("organization-name").value.trim();
+  if (!name) return message("请输入组织名称。");
+  setBusy(true);
+  try {
+    const result = await adminApi("organizations", "POST", JSON.stringify({ name }));
+    if (!result.organization || typeof result.organization.id !== "string" || result.organization.name !== name)
+      throw new Error("组织创建响应无效。");
+    organizations.push(result.organization);
+    renderOrganizations(result.organization.id);
+    $("organization-name").value = "";
+    message("组织已创建；其他节点可能暂时仍显示旧数据。", true);
+  } catch (error) { message(`创建组织失败：${error.message}`); }
+  finally { setBusy(false); }
+};
 
 function renderUserList(selected) {
   const options = [new Option("新建账户", "")];
@@ -345,15 +388,20 @@ function editUser(name) {
   $("user-password").required = !user;
   $("user-password").placeholder = user ? "留空保持原密码" : "请输入新密码";
   $("user-enabled").checked = user ? user.enabled : true;
+  renderOrganizations(user?.organization || "");
+  $("user-organization").required = !user || Boolean(user.organization);
+  if (user?.organization && $("user-organization").value !== user.organization)
+    message("该账户的组织尚未同步，请刷新组织列表后再保存。");
   const permissions = user ? user.permissions : ["device_read", "cloud_read"];
   document.querySelectorAll('input[name="permission"]').forEach(input => { input.checked = permissions.includes(input.value); });
 }
 
 async function refreshUsers() {
   try {
-    const result = await usersApi("GET");
+    const result = await adminApi("users", "GET");
     if (!Array.isArray(result.users) || result.users.some(user => !user || typeof user.name !== "string" ||
-        typeof user.enabled !== "boolean" || !Array.isArray(user.permissions))) throw new Error("用户列表格式无效。");
+        typeof user.enabled !== "boolean" || !Array.isArray(user.permissions) ||
+        (user.organization != null && !/^[0-9a-f]{32}$/.test(user.organization)))) throw new Error("用户列表格式无效。");
     const selected = $("user-select").value;
     users = result.users;
     renderUserList(selected);
@@ -375,13 +423,16 @@ $("user-form").onsubmit = async event => {
   try {
     const enabled = $("user-enabled").checked;
     const permissions = [...document.querySelectorAll('input[name="permission"]:checked')].map(input => input.value);
-    const input = { name, enabled, permissions };
+    const organization = $("user-organization").value || null;
+    const previous = users.find(user => user.name === name);
+    if (previous?.organization && !organization) throw new Error("请选择有效组织，避免意外移除组织。");
+    const input = { name, enabled, permissions, organization };
     if (password) {
       input.salt = newSalt();
       input.hash = await passwordHash(password, input.salt);
     }
-    await usersApi("POST", JSON.stringify(input));
-    users = [...users.filter(user => user.name !== name), { name, enabled, permissions }];
+    await adminApi("users", "POST", JSON.stringify(input));
+    users = [...users.filter(user => user.name !== name), { name, enabled, permissions, organization }];
     renderUserList(name);
     editUser(name);
     message("用户已保存；其他节点可能暂时仍显示旧数据。", true);

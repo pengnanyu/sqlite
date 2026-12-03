@@ -26,8 +26,15 @@ try {
       { name: "Empty", type: "TEXT(255)" }, { name: "Null", type: "" }
     ], rows: [[7, 64.5, "", null]]
   }] };
-  let saved, writes = 0, savedUser, userWrites = 0, failUser = false;
+  let saved, writes = 0, savedUser, userWrites = 0, failUser = false, organizationWrites = 0;
   win.fetch = async (url, options) => {
+    if (url === "/api/organizations" && options.method === "GET")
+      return new Response(JSON.stringify({ organizations: [{ id: "a".repeat(32), name: "测试组织" }] }), { headers: { "Content-Type": "application/json" } });
+    if (url === "/api/organizations" && options.method === "POST") {
+      const input = JSON.parse(options.body);
+      organizationWrites++;
+      return new Response(JSON.stringify({ organization: { id: "b".repeat(32), name: input.name } }), { headers: { "Content-Type": "application/json" } });
+    }
     if (url === "/api/users" && options.method === "GET") return new Response('{"users":[]}', { headers: { "Content-Type": "application/json" } });
     if (url === "/api/users" && options.method === "POST") {
       if (failUser) return new Response("Error: resource limit", { status: 599 });
@@ -87,12 +94,18 @@ try {
   assert(saved.tables[1].columns.every(column => column.type === "TEXT") &&
     JSON.stringify(saved.tables[1].rows) === '[["7","64.5","",null]]', "SQLite 单表转换错误");
   doc.getElementById("user-name").value = "测试.@";
+  await waitFor(() => doc.getElementById("user-organization").options.length === 2, "组织列表未加载");
+  assert(doc.getElementById("user-organization").required && !doc.getElementById("user-organization").value,
+    "新用户未要求从列表选择组织");
+  doc.getElementById("organization-name").value = "新增组织";
+  doc.getElementById("organization-form").requestSubmit();
+  await waitFor(() => organizationWrites === 1 && doc.getElementById("user-organization").value === "b".repeat(32), "创建组织失败");
   doc.getElementById("user-password").value = "密!";
   doc.getElementById("user-show-password").click();
   assert(doc.getElementById("user-password").type === "text", "无法查看输入的密码");
   doc.getElementById("user-form").requestSubmit();
   await waitFor(() => savedUser, "用户保存请求未发送");
-  assert(savedUser.name === "测试.@" && !("password" in savedUser) &&
+  assert(savedUser.name === "测试.@" && savedUser.organization === "b".repeat(32) && !("password" in savedUser) &&
     savedUser.hash === await passwordHash("密!", savedUser.salt), "用户密码未在浏览器正确处理");
   await waitFor(() => doc.getElementById("message").textContent.includes("用户已保存"), "用户保存结果未显示");
   assert(doc.getElementById("user-select").value === "测试.@" && !doc.getElementById("user-password").required,

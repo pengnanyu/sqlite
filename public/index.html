@@ -22,11 +22,18 @@
     <p id="message" role="status" aria-live="polite"></p>
     <div id="workspace" hidden>
       <section class="card">
+        <h2>组织管理</h2>
+        <p class="hint">先创建组织，再为账户选择组织。同组织成员按权限共享同型号的云端配置；未分配的旧账户仍仅能访问自己的配置。</p>
+        <form id="organization-form" class="login">
+          <label>新组织名称 <input id="organization-name" maxlength="100" required></label>
+          <button type="submit">创建组织</button><button type="button" class="secondary" id="organizations-refresh">刷新组织列表</button>
+        </form>
         <h2>用户类 · 登录账户</h2>
         <p class="hint">账户与协议表分开保存。选择已有账户可修改状态和权限；密码留空则保持不变。密码只保存哈希，无法查看原密码。修改可能在其他节点延迟生效。</p>
         <form id="user-form" class="login">
           <label>账户 <select id="user-select"><option value="">新建账户</option></select></label>
           <label>账号 <input id="user-name" autocomplete="off" required></label>
+          <label>组织 <select id="user-organization" required><option value="">请选择组织</option></select></label>
           <label>密码 <input id="user-password" type="password" autocomplete="new-password" required></label>
           <label><input id="user-show-password" type="checkbox"> 显示输入的密码</label>
           <label><input id="user-enabled" type="checkbox" checked> 启用</label>
