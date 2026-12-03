@@ -74,15 +74,8 @@ function render() {
   for (const table of database.tables) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "table-tab" + (table === selected ? " active" : "");
-    button.setAttribute("role", "tab");
-    button.setAttribute("aria-selected", table === selected ? "true" : "false");
-    const label = document.createElement("span");
-    label.textContent = table.name;
-    const count = document.createElement("small");
-    count.textContent = String(table.rows.length);
-    count.title = `${table.rows.length} 行`;
-    button.append(label, count);
+    button.textContent = `${table.name} (${table.rows.length})`;
+    button.className = table === selected ? "active" : "";
     button.onclick = () => {
       if (hasInvalidCells()) return;
       selected = table;
@@ -91,7 +84,6 @@ function render() {
     };
     list.append(button);
   }
-  list.hidden = !database.tables.length;
   $("table-title").textContent = selected ? selected.name : "选择数据表";
   $("table-info").textContent = selected ? `${selected.columns.length} 列 · ${selected.rows.length} 行` : "";
   $("export-table").disabled = !selected;
@@ -420,7 +412,30 @@ async function refreshUsers() {
     users = result.users;
     renderUserList(selected);
     renderConfigUsers();
-    if (selected && $("user-select").value !== selected) {
+
+/* ---------------- 页卡切换 ---------------- */
+function showPage(name) {
+  const tabs = [...document.querySelectorAll(".page-tab")];
+  if (!tabs.some(tab => tab.dataset.page === name)) return;
+  for (const tab of tabs) {
+    const on = tab.dataset.page === name;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+    const panel = document.getElementById(`page-${tab.dataset.page}`);
+    if (panel) panel.hidden = !on;
+  }
+  try { localStorage.setItem("admin-page", name); } catch { }
+}
+
+for (const tab of document.querySelectorAll(".page-tab")) {
+  tab.onclick = () => showPage(tab.dataset.page);
+}
+
+// 保持上次打开的页卡；默认落在账户页
+try {
+  const saved = localStorage.getItem("admin-page");
+  if (saved) showPage(saved);
+} catch { }    if (selected && $("user-select").value !== selected) {
       editUser("");
       message("所选账户未出现在最新列表中；同步可能尚未完成。");
     }

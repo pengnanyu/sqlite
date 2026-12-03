@@ -324,87 +324,98 @@ button:disabled,
   align-items: center;
 }
 
-/* ------------------------------ 布局 ------------------------------ */
-.editor {
-  min-width: 0;
-}
-
-/* 数据表选项卡：横向排列，超出可横向滚动 */
-#table-list {
+/* ------------------------------ 页卡 ------------------------------ */
+.page-tabs {
   display: flex;
   gap: var(--gap-1);
-  overflow-x: auto;
-  padding-bottom: var(--gap-2);
-  margin-bottom: var(--gap-4);
+  margin-top: var(--gap-4);
   border-bottom: 1px solid var(--line);
+  overflow-x: auto;
   scrollbar-width: thin;
 }
 
-#table-list[hidden] {
-  display: none;
-}
-
-#table-list .table-tab {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--gap-2);
+.page-tab {
   flex: none;
   background: transparent;
   border: 1px solid transparent;
   border-bottom: 2px solid transparent;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  padding: 7px 13px;
+  padding: 9px 18px;
   margin-bottom: -1px;
   color: var(--ink-muted);
   font-weight: 500;
-  max-width: 240px;
 }
 
-#table-list .table-tab > span {
+.page-tab:hover {
+  background: var(--surface-sunken);
+  color: var(--ink-body);
+}
+
+.page-tab.active {
+  background: var(--surface-card);
+  border-color: var(--line);
+  border-bottom-color: var(--surface-card);
+  color: var(--brand-ink);
+  font-weight: 650;
+  box-shadow: inset 0 2px var(--brand);
+}
+
+.page[hidden] {
+  display: none;
+}
+
+/* ------------------------------ 布局 ------------------------------ */
+.layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: var(--gap-4);
+  align-items: start;
+}
+
+.tables,
+.editor {
+  min-width: 0;
+}
+
+.tables {
+  max-height: 720px;
+  overflow: auto;
+  padding: var(--gap-3);
+}
+
+.tables h2 {
+  padding: var(--gap-2) var(--gap-2) var(--gap-3);
+  margin: 0;
+}
+
+#table-list {
+  display: grid;
+  gap: 2px;
+}
+
+#table-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  color: var(--ink-body);
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#table-list .table-tab > small {
-  flex: none;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
-  opacity: .8;
+#table-list button:hover {
+  background: var(--surface-sunken);
 }
 
-#table-list .table-tab:hover {
-  background: var(--surface-sunken);
-  color: var(--ink-body);
-}
-
-#table-list .table-tab.active {
-  background: var(--surface-sunken);
-  border-bottom-color: var(--brand);
+#table-list button.active {
+  background: var(--brand-soft);
   color: var(--brand-ink);
   font-weight: 600;
-}
-
-#table-list .table-tab.active > small {
-  color: var(--brand-ink);
-  opacity: 1;
-}
-
-.hint {
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  line-height: 1.6;
-}
-
-.hint code {
-  font-family: var(--font-mono);
-  font-size: .94em;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--ink-body);
 }
 
 /* ------------------------------ 表格 ------------------------------ */
@@ -559,6 +570,13 @@ td button {
 
 /* ------------------------------ 响应式 ------------------------------ */
 @media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .tables {
+    max-height: 240px;
+  }
 }
 
 @media (max-width: 620px) {
