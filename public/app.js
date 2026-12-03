@@ -4,7 +4,7 @@ import { newSalt, passwordHash } from "./user-crypto.js?v=users-cpu-20261202";
 
 const $ = id => document.getElementById(id);
 const MAX_BYTES = 1700000;
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 1000;
 let token = "";
 let database = { version: 1, tables: [] };
 let selected = null;
@@ -73,8 +73,16 @@ function render() {
   list.replaceChildren();
   for (const table of database.tables) {
     const button = document.createElement("button");
-    button.textContent = `${table.name} (${table.rows.length})`;
-    button.className = table === selected ? "active" : "";
+    button.type = "button";
+    button.className = "table-tab" + (table === selected ? " active" : "");
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", table === selected ? "true" : "false");
+    const label = document.createElement("span");
+    label.textContent = table.name;
+    const count = document.createElement("small");
+    count.textContent = String(table.rows.length);
+    count.title = `${table.rows.length} 行`;
+    button.append(label, count);
     button.onclick = () => {
       if (hasInvalidCells()) return;
       selected = table;
@@ -83,6 +91,7 @@ function render() {
     };
     list.append(button);
   }
+  list.hidden = !database.tables.length;
   $("table-title").textContent = selected ? selected.name : "选择数据表";
   $("table-info").textContent = selected ? `${selected.columns.length} 列 · ${selected.rows.length} 行` : "";
   $("export-table").disabled = !selected;
@@ -159,6 +168,11 @@ function render() {
   $("page-info").textContent = `第 ${page + 1} / ${pages} 页`;
   $("previous").disabled = page === 0;
   $("next").disabled = page >= pages - 1;
+}
+
+function scrollGridToTop() {
+  const wrap = document.querySelector(".grid-wrap");
+  if (wrap) wrap.scrollTop = 0;
 }
 
 function quoteIdentifier(name) {
@@ -405,6 +419,7 @@ async function refreshUsers() {
     const selected = $("user-select").value;
     users = result.users;
     renderUserList(selected);
+    renderConfigUsers();
     if (selected && $("user-select").value !== selected) {
       editUser("");
       message("所选账户未出现在最新列表中；同步可能尚未完成。");
@@ -412,6 +427,75 @@ async function refreshUsers() {
   } catch (error) { message(`读取用户失败：${error.message}`); }
 }
 $("users-refresh").onclick = () => { void refreshUsers(); };
+
+/* ---------------- 云端配置管理 ---------------- */
+function renderConfigUsers() {
+  const select = $("config-user");
+  const current = select.value;
+  const options = [new Option("请选择账户", "")];
+  for (const user of users) options.push(new Option(user.name, user.name));
+  select.replaceChildren(...options);
+  select.value = users.some(user => user.name === current) ? current : "";
+}
+
+function renderConfigList(records) {
+  const list = $("config-list");
+  if (!records.length) {
+    list.replaceChildren(Object.assign(document.createElement("p"), {
+      className: "config-empty", textContent: "该账户在此型号下没有已保存的配置。"
+    }));
+    return;
+  }
+  list.replaceChildren(...records.map(record => {
+    const row = document.createElement("div");
+    row.className = "config-row";
+    const name = document.createElement("strong");
+    name.textContent = record.name;
+    const time = document.createElement("time");
+    const saved = record.savedAt ? new Date(record.savedAt) : null;
+    time.textContent = saved && !Number.isNaN(saved.getTime()) ? saved.toLocaleString() : "";
+    const remove = document.createElement("button");
+    remove.className = "danger";
+    remove.type = "button";
+    remove.textContent = "删除";
+    remove.onclick = async () => {
+      if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
+      const user = $("config-user").value;
+      const model = $("config-model").value.trim();
+      remove.disabled = true;
+      try {
+        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(model)}&id=${encodeURIComponent(record.id)}`, "DELETE");
+        message(`已删除配置“${record.name}”。其他节点可能暂时仍显示旧数据。`, true);
+        await loadConfigurations();
+      } catch (error) {
+        message(`删除配置失败：${error.message}`);
+        remove.disabled = false;
+      }
+    };
+    row.append(name, time, remove);
+    return row;
+  }));
+}
+
+async function loadConfigurations() {
+  const user = $("config-user").value;
+  const model = $("config-model").value.trim();
+  if (!user) { message("请先选择账户。"); return; }
+  if (!model || !/^[A-Za-z0-9_-]+$/.test(model) || model.length > 200) {
+    message("协议型号格式无效，只能包含字母、数字、下划线和短横线。");
+    return;
+  }
+  try {
+    const result = await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(model)}`, "GET");
+    if (typeof result.user !== "string" || typeof result.model !== "string" || !Array.isArray(result.records))
+      throw new Error("配置列表格式无效。");
+    if (result.records.some(record => !record || typeof record.id !== "string" || typeof record.name !== "string"))
+      throw new Error("配置列表格式无效。");
+    renderConfigList(result.records);
+  } catch (error) { message(`读取配置失败：${error.message}`); }
+}
+$("config-load").onclick = () => { void loadConfigurations(); };
+renderConfigUsers();
 $("user-select").onchange = () => editUser($("user-select").value);
 $("user-show-password").onchange = () => { $("user-password").type = $("user-show-password").checked ? "text" : "password"; };
 $("user-form").onsubmit = async event => {
@@ -540,8 +624,18 @@ $("add-row").onclick = () => {
   dirty = true;
   render();
 };
-$("previous").onclick = () => { if (!hasInvalidCells() && page > 0) { page--; render(); } };
-$("next").onclick = () => { if (!hasInvalidCells()) { page++; render(); } };
+$("previous").onclick = () => {
+  if (hasInvalidCells() || page <= 0) return;
+  page--;
+  render();
+  scrollGridToTop();
+};
+$("next").onclick = () => {
+  if (hasInvalidCells()) return;
+  page++;
+  render();
+  scrollGridToTop();
+};
 $("save").onclick = async () => {
   if (hasInvalidCells()) return;
   const payload = JSON.stringify(database);

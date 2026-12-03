@@ -96,7 +96,7 @@ function validate(database) {
 export default {
   async fetch(request, context, env) {
     const url = new URL(request.url);
-    if (["/api/users", "/api/organizations", "/api/login", "/api/session", "/api/configurations"].includes(url.pathname)) {
+    if (["/api/users", "/api/organizations", "/api/login", "/api/session", "/api/configurations", "/api/admin-configurations"].includes(url.pathname)) {
       return usersApi(request, url, env, authorized);
     }
     if (url.pathname === "/api/protocol" || (url.pathname === "/" && url.searchParams.has("search"))) {

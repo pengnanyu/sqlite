@@ -122,6 +122,34 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       await kv.put("organizations-v1", JSON.stringify(list));
       return reply({ organization });
     }
+    if (url.pathname === "/api/admin-configurations") {
+      if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
+      if (request.method !== "GET" && request.method !== "DELETE") return reply({ error: "Method not allowed" }, 405);
+      const name = url.searchParams.get("user");
+      const model = url.searchParams.get("model");
+      if (url.searchParams.getAll("user").length !== 1 || !name || !validName(name))
+        return reply({ error: "Invalid user" }, 400);
+      if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
+          !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
+      const accountRecord = await account(kv, name);
+      if (!accountRecord) return reply({ error: "User not found" }, 404);
+      const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
+      const key = `configs-v1:${await userId(name)}:${modelHash}`;
+      const stored = await kv.get(key, { type: "text" });
+      const records = stored == null ? [] : JSON.parse(stored);
+      if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
+      if (request.method === "GET")
+        return reply({ user: name, model, records: records.map(record => ({
+          id: record.id, name: record.name, savedAt: record.savedAt })) });
+      const id = url.searchParams.get("id");
+      if (url.searchParams.getAll("id").length !== 1 || !id || id.length > 64)
+        return reply({ error: "Invalid configuration id" }, 400);
+      const index = records.findIndex(record => record && record.id === id);
+      if (index < 0) return reply({ error: "Configuration not found" }, 404);
+      records.splice(index, 1);
+      await kv.put(key, JSON.stringify(records));
+      return reply({ ok: true });
+    }
     if (url.pathname === "/api/users") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (request.method === "GET") {
@@ -202,7 +230,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       return auth ? reply(auth) : reply({ error: "Unauthorized" }, 401);
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
-    if (request.method !== "GET" && request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+    if (request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") return reply({ error: "Method not allowed" }, 405);
     const auth = await authenticated(request, kv);
     if (auth === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
     if (!auth) return reply({ error: "Unauthorized" }, 401);
@@ -235,6 +263,18 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         });
       }));
       return reply({ model, records: all.flat() });
+    }
+    if (request.method === "DELETE") {
+      const id = url.searchParams.get("id");
+      if (url.searchParams.getAll("id").length !== 1 || !id || id.length > 64)
+        return reply({ error: "Invalid configuration id" }, 400);
+      // Only the caller store key is loaded above, so an id belonging to
+      // another member never matches here: organisation-wide ids stay read-only.
+      const index = records.findIndex(record => record && record.id === id);
+      if (index < 0) return reply({ error: "Configuration not found" }, 404);
+      records.splice(index, 1);
+      await kv.put(key, JSON.stringify(records));
+      return reply({ ok: true });
     }
     const input = await body(request, limit);
     if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.length > 100 ||
