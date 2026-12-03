@@ -143,8 +143,18 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
           const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
           const stored = await kv.get(`configs-v1:${accountId}:${modelHash}`, { type: "text" });
           if (stored == null) return [];
-          const list = JSON.parse(stored);
-          if (!Array.isArray(list)) throw new Error("Stored configurations are invalid");
+          // 某个型号的键损坏时只丢这一格，不连累整个账户和其他型号。
+          let list;
+          try {
+            list = JSON.parse(stored);
+          } catch {
+            console.warn("Skipping unreadable configurations", accountName, model);
+            return [];
+          }
+          if (!Array.isArray(list)) {
+            console.warn("Skipping invalid configurations", accountName, model);
+            return [];
+          }
           return list.filter(record => record && typeof record.id === "string").map(record => ({
             id: record.id, name: record.name, savedAt: record.savedAt, model, owner: accountName,
             groups: record.data && Array.isArray(record.data.groups) ? record.data.groups : []
@@ -171,7 +181,17 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
           throw new Error("Stored account index is invalid");
         const accounts = (await Promise.all(names.map(async accountName => {
           const user = await account(kv, accountName);
-          return user ? { name: accountName, organization: organizationFor(user) } : null;
+          if (!user) return null;
+          // organization 格式异常时按“未分配”处理，而不是让整个列表 500。
+          // 这类脏值通常来自引入组织功能之前写入的记录；直接跳过账户会让
+          // 它名下的配置也一起消失，所以只降级组织归属。
+          let organization = null;
+          try {
+            organization = organizationFor(user);
+          } catch {
+            console.warn("Account has invalid organization, treated as unassigned", accountName);
+          }
+          return { name: accountName, organization };
         }))).filter(Boolean);
         const scope = requestedOrg == null ? accounts : accounts.filter(item =>
           requestedOrg === "" ? !item.organization : item.organization === requestedOrg);
@@ -368,6 +388,9 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     if (error instanceof SyntaxError) return reply({ error: "Invalid JSON" }, 400);
     if (error instanceof RangeError) return reply({ error: "Request too large" }, 413);
     console.error("User KV operation failed", error);
-    return reply({ error: "User storage operation failed" }, 500);
+    // 把具体原因带回前端：只回一句 “storage operation failed” 时，
+    // 现场既看不到是键读不到、数据格式不对还是配额超限，无从下手。
+    const reason = error instanceof Error ? error.message : String(error);
+    return reply({ error: `User storage operation failed: ${reason}` }, 500);
   }
 }
