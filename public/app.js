@@ -14,9 +14,18 @@ let sqlPromise;
 let users = [];
 let organizations = [];
 
+// 提示以悬浮条显示，3~4 秒后自动消失，不占页面布局空间。
+let messageTimer = 0;
 function message(text, success = false) {
-  $("message").textContent = text;
-  $("message").className = success ? "success" : "";
+  const node = $("message");
+  node.textContent = text;
+  node.className = success ? "success show" : "show";
+  clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => {
+    node.classList.remove("show");
+    // 淡出结束后清空，避免残留文本影响读屏。
+    setTimeout(() => { if (!node.classList.contains("show")) node.textContent = ""; }, 200);
+  }, 3200);
 }
 
 function hasInvalidCells() {
@@ -474,7 +483,6 @@ async function refreshUsers() {
     users = result.users;
     renderUserList(selected);
     renderAccountTable(selected);
-    renderConfigUsers();
     renderConfigOrgs();
     if (selected && $("user-select").value !== selected) {
       editUser("");
@@ -510,16 +518,6 @@ try {
 
 
 /* ---------------- 云端配置管理 ---------------- */
-function renderConfigUsers() {
-  const select = $("config-user");
-  const current = select.value;
-  const org = $("config-org").value;
-  const scoped = org ? users.filter(user => user.organization === org) : users;
-  const options = [new Option("全部账户", "")];
-  for (const user of scoped) options.push(new Option(user.name, user.name));
-  select.replaceChildren(...options);
-  select.value = scoped.some(user => user.name === current) ? current : "";
-}
 
 // 组织下拉：用于把配置列表收窄到某个组织。
 function renderConfigOrgs() {
@@ -644,7 +642,7 @@ function renderConfigList(records) {
     };
 
     save.onclick = async () => {
-      const user = $("config-user").value;
+      const user = record.owner;
       if (!user) return;
       save.disabled = true;
       try {
@@ -664,7 +662,7 @@ function renderConfigList(records) {
     };
 
     remove.onclick = async () => {
-      const user = $("config-user").value;
+      const user = record.owner;
       if (!user) return;
       if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
       remove.disabled = true;
@@ -684,25 +682,37 @@ function renderConfigList(records) {
   }));
 }
 
+let configCache = [];
+
 async function loadConfigurations() {
-  const user = $("config-user").value;
   const org = $("config-org").value;
-  const query = user ? `user=${encodeURIComponent(user)}`
-    : org ? `organization=${encodeURIComponent(org)}` : "";
+  const query = org ? `organization=${encodeURIComponent(org)}` : "";
   try {
     const result = await adminApi(`admin-configurations${query ? "?" + query : ""}`, "GET");
     if (!Array.isArray(result.records)) throw new Error("配置列表格式无效。");
     if (result.records.some(record => !record || typeof record.id !== "string" ||
         typeof record.name !== "string" || typeof record.model !== "string"))
       throw new Error("配置列表格式无效。");
-    renderConfigList(result.records);
+    configCache = result.records;
+    renderConfigList(filterConfigurations());
   } catch (error) { message(`读取配置失败：${error.message}`); }
 }
 
-$("config-org").onchange = () => { renderConfigUsers(); void loadConfigurations(); };
-$("config-user").onchange = () => { void loadConfigurations(); };
+// 模糊匹配：账户、配置名、型号任一命中即可，不做精确条件。
+function filterConfigurations() {
+  const keyword = $("config-search").value.trim().toLowerCase();
+  if (!keyword) return configCache;
+  return configCache.filter(record =>
+    [record.name, record.owner, record.model]
+      .some(value => typeof value === "string" && value.toLowerCase().includes(keyword)));
+}
+
+$("config-search").addEventListener("input", () => {
+  renderConfigList(filterConfigurations());
+});
+
+$("config-org").onchange = () => { void loadConfigurations(); };
 $("config-reload").onclick = () => { void loadConfigurations(); };
-renderConfigUsers();
 $("user-select").onchange = () => editUser($("user-select").value);
 $("user-show-password").onchange = () => { $("user-password").type = $("user-show-password").checked ? "text" : "password"; };
 $("user-form").onsubmit = async event => {

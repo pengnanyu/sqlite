@@ -40,6 +40,9 @@
   --gap-3: 12px;
   --gap-4: 16px;
   --gap-5: 24px;
+
+  /* 页面最大宽度：标题栏与内容区共用，保证左右留白一致 */
+  --page-max: 1800px;
   --gap-6: 32px;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -96,14 +99,32 @@ body {
 }
 
 /* ------------------------------ 页头 ------------------------------ */
+/* 页头用与 main 相同的最大宽度和内边距，两者的左右边缘才对得齐；
+   只给 padding 不留 max-width 时，宽屏下页头内容会甩到屏幕两端。 */
 header {
   background: var(--surface-header);
   color: var(--ink-on-dark);
-  padding: 10px max(var(--gap-5), calc((100vw - 1520px) / 2));
+  padding: 10px var(--gap-5);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--gap-4);
+}
+
+header > * {
+  flex: 0 0 auto;
+}
+
+/* 页头内容与主区同宽居中 */
+.header-inner {
+  max-width: calc(var(--page-max) - var(--gap-5) * 2);
+  margin: 0 auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-4);
+  flex-wrap: wrap;
 }
 
 /* 连接控件并入页头：单行横排，窄屏可换行 */
@@ -174,7 +195,7 @@ header h1 {
 
 /* ------------------------------ 主体 ------------------------------ */
 main {
-  max-width: 1520px;
+  max-width: var(--page-max);
   margin: 0 auto;
   padding: var(--gap-3) var(--gap-5) 24px;
 }
@@ -452,7 +473,7 @@ button:disabled,
   background: transparent;
   border: 0;
   border-radius: var(--radius-sm);
-  padding: 8px 11px;
+  padding: 5px 10px;
   color: var(--ink-body);
   font-weight: 400;
   overflow: hidden;
@@ -491,9 +512,11 @@ th,
 td {
   border-bottom: 1px solid var(--line);
   border-right: 1px solid var(--line);
-  padding: 6px 8px;
-  vertical-align: top;
+  /* 行高压缩：这类表格填的是短值，顶部对齐会额外撑高行 */
+  padding: 3px 8px;
+  vertical-align: middle;
   text-align: left;
+  line-height: 1.5;
 }
 
 th {
@@ -541,16 +564,45 @@ td button {
 }
 
 /* ------------------------------ 反馈 ------------------------------ */
+/* 提示条改为悬浮显示：不占布局高度，出现后 3 秒自动淡出。 */
 #message {
-  min-height: 1.5em;
-  margin: var(--gap-3) 0 0;
-  color: var(--danger);
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 60;
+  max-width: min(680px, calc(100vw - 32px));
+  margin: 0;
+  padding: 10px 18px;
+  border-radius: 8px;
+  background: var(--surface-header);
+  color: #fff;
   font-size: 13px;
+  line-height: 1.5;
   white-space: pre-wrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+
+#message.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+#message:empty {
+  display: none;
 }
 
 #message.success {
-  color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+}
+
+#message.warn {
+  background: #b7791f;
+  color: #fff;
 }
 
 /* ------------------------------ 账户列表 ------------------------------ */

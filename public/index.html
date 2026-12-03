@@ -11,12 +11,14 @@
 </head>
 <body>
   <header>
-    <h1>协议数据库管理</h1>
-    <div class="header-connect">
-      <input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN" aria-label="管理员令牌">
-      <button id="connect">连接</button>
-      <button id="disconnect" class="secondary" disabled>断开</button>
-      <span id="status">未连接</span>
+    <div class="header-inner">
+      <h1>协议数据库管理</h1>
+      <div class="header-connect">
+        <input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN" aria-label="管理员令牌">
+        <button id="connect">连接</button>
+        <button id="disconnect" class="secondary" disabled>断开</button>
+        <span id="status">未连接</span>
+      </div>
     </div>
   </header>
 
@@ -88,7 +90,7 @@
           <h2>云端配置</h2>
           <div class="login">
             <label>组织 <select id="config-org"><option value="">全部组织</option></select></label>
-            <label>账户 <select id="config-user"><option value="">全部账户</option></select></label>
+            <label>搜索 <input id="config-search" type="search" placeholder="账户、配置名或型号" autocomplete="off"></label>
             <button type="button" class="secondary" id="config-reload">刷新</button>
           </div>
           <div id="config-list"></div>

@@ -1,6 +1,10 @@
 const namespace = "sqlite-online-db";
 const encoder = new TextEncoder();
 const limit = 512000;
+// ESA 边缘函数每个请求最多 8 次 KV 子请求。按“账户 × 型号”分片读取时，
+// 数量随账户和型号增长，很容易越过上限（现场报错 limit: 8, attempt: 9）。
+// 因此配置改为单一聚合键：一次读取即可拿到全部配置。
+const CONFIGS_KEY = "configs-all-v1";
 const sessionLifetime = 30 * 24 * 60 * 60 * 1000;
 const legacySessionLifetime = 8 * 60 * 60 * 1000;
 const syncWindow = 5 * 60 * 1000;
@@ -125,103 +129,93 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     if (url.pathname === "/api/admin-configurations") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (!["GET", "PUT", "DELETE"].includes(request.method)) return reply({ error: "Method not allowed" }, 405);
-      // 型号清单来自协议快照，遍历它能覆盖所有账户保存过的配置。
-      // KV 没有列键操作，只能按已知型号逐个探测。
-      const knownModels = async () => {
-        const snapshot = await kv.get("database-snapshot", { type: "text" });
-        if (snapshot == null) return [];
-        const parsed = JSON.parse(snapshot);
-        if (!parsed || !Array.isArray(parsed.tables)) return [];
-        return [...new Set(parsed.tables.map(table => table && table.name).filter(value =>
-          typeof value === "string" && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value)))];
-      };
 
-      // 读取单个账户在全部型号下的配置。
-      const configurationsOf = async (accountName, models) => {
-        const accountId = await userId(accountName);
-        const rows = await Promise.all(models.map(async model => {
-          const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-          const stored = await kv.get(`configs-v1:${accountId}:${modelHash}`, { type: "text" });
-          if (stored == null) return [];
-          // 某个型号的键损坏时只丢这一格，不连累整个账户和其他型号。
-          let list;
-          try {
-            list = JSON.parse(stored);
-          } catch {
-            console.warn("Skipping unreadable configurations", accountName, model);
-            return [];
-          }
-          if (!Array.isArray(list)) {
-            console.warn("Skipping invalid configurations", accountName, model);
-            return [];
-          }
-          return list.filter(record => record && typeof record.id === "string").map(record => ({
-            id: record.id, name: record.name, savedAt: record.savedAt, model, owner: accountName,
-            groups: record.data && Array.isArray(record.data.groups) ? record.data.groups : []
-          }));
-        }));
-        return rows.flat();
+      // 配置聚合在一份文档里：{ "<account>|<model>": [record, ...] }
+      // 旧的分片键按“账户 × 型号”存放，读取要发起几十次 KV 子请求，
+      // 越过平台 8 次上限后整个接口 500。聚合后列表查询只需 1 次读取。
+      const readAllConfigs = async () => {
+        const stored = await kv.get(CONFIGS_KEY, { type: "text" });
+        if (stored == null) return {};
+        try {
+          const parsed = JSON.parse(stored);
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+          console.warn("Stored configuration document is unreadable");
+          return {};
+        }
       };
 
       if (request.method === "GET") {
-        const models = await knownModels();
+        const store = await readAllConfigs();
         const requestedUser = url.searchParams.get("user");
         const requestedOrg = url.searchParams.get("organization");
+        const rows = [];
+        for (const [slot, list] of Object.entries(store)) {
+          if (!Array.isArray(list)) continue;
+          const sep = slot.lastIndexOf("|");
+          if (sep <= 0) continue;
+          const owner = slot.slice(0, sep);
+          const model = slot.slice(sep + 1);
+          for (const record of list) {
+            if (!record || typeof record.id !== "string") continue;
+            rows.push({
+              id: `${owner}:${record.id}`, rawId: record.id, name: record.name, savedAt: record.savedAt,
+              model, owner,
+              groups: record.data && Array.isArray(record.data.groups) ? record.data.groups : []
+            });
+          }
+        }
         if (requestedUser != null) {
           if (url.searchParams.getAll("user").length !== 1 || !validName(requestedUser))
             return reply({ error: "Invalid user" }, 400);
-          const accountRecord = await account(kv, requestedUser);
-          if (!accountRecord) return reply({ error: "User not found" }, 404);
-          return reply({ records: await configurationsOf(requestedUser, models) });
+          return reply({ records: rows.filter(row => row.owner === requestedUser) });
         }
-        // 未指定账户时返回全部账户；可按组织收窄。
-        const index = await kv.get("account-index-v1", { type: "text" });
-        const names = index == null ? [] : JSON.parse(index);
-        if (!Array.isArray(names) || names.some(item => !validName(item)))
-          throw new Error("Stored account index is invalid");
-        const accounts = (await Promise.all(names.map(async accountName => {
-          const user = await account(kv, accountName);
-          if (!user) return null;
-          // organization 格式异常时按“未分配”处理，而不是让整个列表 500。
-          // 这类脏值通常来自引入组织功能之前写入的记录；直接跳过账户会让
-          // 它名下的配置也一起消失，所以只降级组织归属。
-          let organization = null;
-          try {
-            organization = organizationFor(user);
-          } catch {
-            console.warn("Account has invalid organization, treated as unassigned", accountName);
+        if (requestedOrg != null) {
+          // 组织过滤需要账户归属；只在明确要求时才读账户索引与账户记录。
+          const stored = await kv.get("account-index-v1", { type: "text" });
+          const names = stored == null ? [] : JSON.parse(stored);
+          if (!Array.isArray(names)) throw new Error("Stored account index is invalid");
+          const allowed = new Set();
+          for (const accountName of names) {
+            if (!validName(accountName)) continue;
+            const user = await account(kv, accountName);
+            if (!user) continue;
+            let organization = null;
+            try {
+              organization = organizationFor(user);
+            } catch {
+              organization = null;
+            }
+            if (requestedOrg === "" ? !organization : organization === requestedOrg) allowed.add(accountName);
           }
-          return { name: accountName, organization };
-        }))).filter(Boolean);
-        const scope = requestedOrg == null ? accounts : accounts.filter(item =>
-          requestedOrg === "" ? !item.organization : item.organization === requestedOrg);
-        const lists = await Promise.all(scope.map(item => configurationsOf(item.name, models)));
-        return reply({ records: lists.flat() });
+          return reply({ records: rows.filter(row => allowed.has(row.owner)) });
+        }
+        return reply({ records: rows });
       }
 
       const name = url.searchParams.get("user");
       if (url.searchParams.getAll("user").length !== 1 || !name || !validName(name))
         return reply({ error: "Invalid user" }, 400);
-      const accountRecord = await account(kv, name);
-      if (!accountRecord) return reply({ error: "User not found" }, 404);
-      const id = await userId(name);
       const model = url.searchParams.get("model");
       if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
           !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
       const configId = url.searchParams.get("id");
-      if (url.searchParams.getAll("id").length !== 1 || !configId || configId.length > 64)
+      if (url.searchParams.getAll("id").length !== 1 || !configId || configId.length > 96)
         return reply({ error: "Invalid configuration id" }, 400);
-      const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-      const key = `configs-v1:${id}:${modelHash}`;
-      const stored = await kv.get(key, { type: "text" });
-      const records = stored == null ? [] : JSON.parse(stored);
-      if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
-      const index = records.findIndex(record => record && record.id === configId);
+
+      const store = await readAllConfigs();
+      const slotKey = `${name}|${model}`;
+      const records = Array.isArray(store[slotKey]) ? store[slotKey] : [];
+      // 前端拿到的 id 带 owner 前缀，这里兼容两种写法。
+      const bareId = configId.includes(":") ? configId.slice(configId.lastIndexOf(":") + 1) : configId;
+      const index = records.findIndex(record => record && record.id === bareId);
       if (index < 0) return reply({ error: "Configuration not found" }, 404);
 
       if (request.method === "DELETE") {
         records.splice(index, 1);
-        await kv.put(key, JSON.stringify(records));
+        if (records.length) store[slotKey] = records;
+        else delete store[slotKey];
+        await kv.put(CONFIGS_KEY, JSON.stringify(store));
         return reply({ ok: true });
       }
 
@@ -243,9 +237,9 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
               (typeof field.value === "number" && Number.isFinite(field.value))) slot.value = field.value;
         }
       }
-      const value = JSON.stringify(records);
+      const value = JSON.stringify(store);
       if (encoder.encode(value).length > limit) return reply({ error: "Configuration storage limit exceeded" }, 413);
-      await kv.put(key, value);
+      await kv.put(CONFIGS_KEY, value);
       return reply({ ok: true });
     }
     if (url.pathname === "/api/users") {
@@ -337,41 +331,68 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     const model = url.searchParams.get("model");
     if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
         !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
-    const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-    const key = `configs-v1:${await userId(auth.name)}:${modelHash}`;
-    const stored = await kv.get(key, { type: "text" });
-    const records = stored == null ? [] : JSON.parse(stored);
-    if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
+
+    // 全部配置在一份文档里，一次读取就能覆盖组织内共享与本人所有配置，
+    // 不再按账户逐个发起 KV 子请求（那会越过平台 8 次上限）。
+    const readAll = async () => {
+      const stored = await kv.get(CONFIGS_KEY, { type: "text" });
+      if (stored == null) return {};
+      try {
+        const parsed = JSON.parse(stored);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        console.warn("Stored configuration document is unreadable");
+        return {};
+      }
+    };
+    const ownSlot = `${auth.name}|${model}`;
+    const store = await readAll();
+    const ownRecords = Array.isArray(store[ownSlot]) ? store[ownSlot] : [];
+
     if (request.method === "GET") {
-      if (!auth.organization) return reply({ model, records });
+      const myId = await userId(auth.name);
+      const mine = ownRecords.map(record => ({ ...record, id: `${myId}:${record.id}`, owner: auth.name }));
+      if (!auth.organization) return reply({ model, records: ownRecords });
+      // 同组织成员共享同型号配置；账户归属仍需读索引，但只读一轮。
       const index = await kv.get("account-index-v1", { type: "text" });
       const names = index == null ? [] : JSON.parse(index);
       if (!Array.isArray(names) || names.some(name => !validName(name))) throw new Error("Stored account index is invalid");
-      const all = await Promise.all([...new Set([...names, auth.name])].map(async name => {
+      const shared = [];
+      for (const name of names) {
+        if (name === auth.name || !validName(name)) continue;
         const user = await account(kv, name);
-        if (!user || organizationFor(user) !== auth.organization) return [];
-        const id = await userId(name);
-        const stored = name === auth.name ? null : await kv.get(`configs-v1:${id}:${modelHash}`, { type: "text" });
-        const value = name === auth.name ? records : stored == null ? [] : JSON.parse(stored);
-        if (!Array.isArray(value)) throw new Error("Stored configurations are invalid");
-        return value.map(record => {
-          if (!record || typeof record.id !== "string" || typeof record.name !== "string")
-            throw new Error("Stored configuration is invalid");
-          return { ...record, id: `${id}:${record.id}`, owner: name };
-        });
-      }));
-      return reply({ model, records: all.flat() });
+        if (!user) continue;
+        let organization = null;
+        try {
+          organization = organizationFor(user);
+        } catch {
+          organization = null;
+        }
+        if (organization !== auth.organization) continue;
+        const list = store[`${name}|${model}`];
+        if (!Array.isArray(list)) continue;
+        const ownerId = await userId(name);
+        for (const record of list) {
+          if (!record || typeof record.id !== "string" || typeof record.name !== "string") continue;
+          shared.push({ ...record, id: `${ownerId}:${record.id}`, owner: name });
+        }
+      }
+      return reply({ model, records: [...mine.map(r => ({ ...r })), ...shared] });
     }
     if (request.method === "DELETE") {
       const id = url.searchParams.get("id");
-      if (url.searchParams.getAll("id").length !== 1 || !id || id.length > 64)
+      if (url.searchParams.getAll("id").length !== 1 || !id || id.length > 96)
         return reply({ error: "Invalid configuration id" }, 400);
-      // Only the caller store key is loaded above, so an id belonging to
-      // another member never matches here: organisation-wide ids stay read-only.
-      const index = records.findIndex(record => record && record.id === id);
+      // 只允许删除本人的配置：同组织共享的条目只读。
+      const bareId = id.includes(":") ? id.slice(id.lastIndexOf(":") + 1) : id;
+      const index = ownRecords.findIndex(record => record && record.id === bareId);
       if (index < 0) return reply({ error: "Configuration not found" }, 404);
-      records.splice(index, 1);
-      await kv.put(key, JSON.stringify(records));
+      ownRecords.splice(index, 1);
+      if (ownRecords.length) store[ownSlot] = ownRecords;
+      else delete store[ownSlot];
+      const value = JSON.stringify(store);
+      if (encoder.encode(value).length > limit) return reply({ error: "Configuration storage limit exceeded" }, 413);
+      await kv.put(CONFIGS_KEY, value);
       return reply({ ok: true });
     }
     const input = await body(request, limit);
@@ -379,10 +400,11 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         !input.data || input.data.format !== "BMS Studio parameters" || input.data.version !== 1 ||
         input.data.protocol !== model || !Array.isArray(input.data.groups) || !input.data.groups.length)
       return reply({ error: "Invalid configuration" }, 400);
-    records.push({ id: randomHex(16), name: input.name.trim(), savedAt: new Date().toISOString(), data: input.data });
-    const value = JSON.stringify(records);
+    ownRecords.push({ id: randomHex(16), name: input.name.trim(), savedAt: new Date().toISOString(), data: input.data });
+    store[ownSlot] = ownRecords;
+    const value = JSON.stringify(store);
     if (encoder.encode(value).length > limit) return reply({ error: "Configuration storage limit exceeded" }, 413);
-    await kv.put(key, value);
+    await kv.put(CONFIGS_KEY, value);
     return reply({ ok: true });
   } catch (error) {
     if (error instanceof SyntaxError) return reply({ error: "Invalid JSON" }, 400);
