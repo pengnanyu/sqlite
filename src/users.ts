@@ -125,15 +125,8 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     if (url.pathname === "/api/admin-configurations") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (!["GET", "PUT", "DELETE"].includes(request.method)) return reply({ error: "Method not allowed" }, 405);
-      const name = url.searchParams.get("user");
-      if (url.searchParams.getAll("user").length !== 1 || !name || !validName(name))
-        return reply({ error: "Invalid user" }, 400);
-      const accountRecord = await account(kv, name);
-      if (!accountRecord) return reply({ error: "User not found" }, 404);
-      const id = await userId(name);
-
-      // 型号清单来自协议快照，遍历它能覆盖该账户保存过的全部配置。
-      // KV 没有 list，只能按已知型号逐个探测。
+      // 型号清单来自协议快照，遍历它能覆盖所有账户保存过的配置。
+      // KV 没有列键操作，只能按已知型号逐个探测。
       const knownModels = async () => {
         const snapshot = await kv.get("database-snapshot", { type: "text" });
         if (snapshot == null) return [];
@@ -143,22 +136,55 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
           typeof value === "string" && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value)))];
       };
 
-      if (request.method === "GET") {
-        const models = await knownModels();
+      // 读取单个账户在全部型号下的配置。
+      const configurationsOf = async (accountName, models) => {
+        const accountId = await userId(accountName);
         const rows = await Promise.all(models.map(async model => {
           const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-          const stored = await kv.get(`configs-v1:${id}:${modelHash}`, { type: "text" });
+          const stored = await kv.get(`configs-v1:${accountId}:${modelHash}`, { type: "text" });
           if (stored == null) return [];
           const list = JSON.parse(stored);
           if (!Array.isArray(list)) throw new Error("Stored configurations are invalid");
-          return list.map(record => ({
-            id: record.id, name: record.name, savedAt: record.savedAt, model,
+          return list.filter(record => record && typeof record.id === "string").map(record => ({
+            id: record.id, name: record.name, savedAt: record.savedAt, model, owner: accountName,
             groups: record.data && Array.isArray(record.data.groups) ? record.data.groups : []
           }));
         }));
-        return reply({ user: name, records: rows.flat() });
+        return rows.flat();
+      };
+
+      if (request.method === "GET") {
+        const models = await knownModels();
+        const requestedUser = url.searchParams.get("user");
+        const requestedOrg = url.searchParams.get("organization");
+        if (requestedUser != null) {
+          if (url.searchParams.getAll("user").length !== 1 || !validName(requestedUser))
+            return reply({ error: "Invalid user" }, 400);
+          const accountRecord = await account(kv, requestedUser);
+          if (!accountRecord) return reply({ error: "User not found" }, 404);
+          return reply({ records: await configurationsOf(requestedUser, models) });
+        }
+        // 未指定账户时返回全部账户；可按组织收窄。
+        const index = await kv.get("account-index-v1", { type: "text" });
+        const names = index == null ? [] : JSON.parse(index);
+        if (!Array.isArray(names) || names.some(item => !validName(item)))
+          throw new Error("Stored account index is invalid");
+        const accounts = (await Promise.all(names.map(async accountName => {
+          const user = await account(kv, accountName);
+          return user ? { name: accountName, organization: organizationFor(user) } : null;
+        }))).filter(Boolean);
+        const scope = requestedOrg == null ? accounts : accounts.filter(item =>
+          requestedOrg === "" ? !item.organization : item.organization === requestedOrg);
+        const lists = await Promise.all(scope.map(item => configurationsOf(item.name, models)));
+        return reply({ records: lists.flat() });
       }
 
+      const name = url.searchParams.get("user");
+      if (url.searchParams.getAll("user").length !== 1 || !name || !validName(name))
+        return reply({ error: "Invalid user" }, 400);
+      const accountRecord = await account(kv, name);
+      if (!accountRecord) return reply({ error: "User not found" }, 404);
+      const id = await userId(name);
       const model = url.searchParams.get("model");
       if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
           !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);

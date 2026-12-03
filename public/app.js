@@ -295,6 +295,8 @@ $("connect").onclick = async () => {
     message(dirty ? "连接成功，已有数据已统一为 TEXT；请检查后保存到 KV。" : "连接成功。", true);
     await refreshOrganizations();
     await refreshUsers();
+    // 配置页默认展示全部账户，连接后立即加载，无需先选账户。
+    await loadConfigurations();
   } catch (error) {
     token = "";
     database = { version: 1, tables: [] };
@@ -384,6 +386,66 @@ function renderUserList(selected) {
   $("user-select").value = users.some(user => user.name === selected) ? selected : "";
 }
 
+// 账户表格：默认列出全部账户，点击行载入表单。
+const permissionLabels = {
+  device_read: "设备读取", parameter_write: "参数写入", cloud_read: "云配置读取",
+  cloud_write: "云配置保存", device_switch: "充放电开关", calibration: "校准",
+  restart: "重启", debug_send: "调试发送", clock_sync: "自动校时"
+};
+
+function organizationName(account) {
+  if (!account || !account.organization) return "未分配";
+  const found = organizations.find(item => item.id === account.organization);
+  return found ? found.name : "（未同步）";
+}
+
+function renderAccountTable(selected) {
+  const body = $("account-rows");
+  if (!users.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.className = "account-empty";
+    td.textContent = "还没有账户，使用下方表单创建。";
+    tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(...users.map(user => {
+    const tr = document.createElement("tr");
+    tr.className = user.name === selected ? "active" : "";
+    tr.tabIndex = 0;
+    tr.onclick = () => {
+      $("user-select").value = user.name;
+      editUser(user.name);
+      renderAccountTable(user.name);
+    };
+    tr.onkeydown = event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tr.click(); }
+    };
+
+    const nameCell = document.createElement("td");
+    nameCell.textContent = user.name;
+    nameCell.className = "account-name";
+
+    const orgCell = document.createElement("td");
+    orgCell.textContent = organizationName(user);
+
+    const stateCell = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = "state-badge " + (user.enabled ? "on" : "off");
+    badge.textContent = user.enabled ? "启用" : "停用";
+    stateCell.append(badge);
+
+    const permCell = document.createElement("td");
+    permCell.className = "account-perms";
+    permCell.textContent = (user.permissions || []).map(key => permissionLabels[key] || key).join("、");
+
+    tr.append(nameCell, orgCell, stateCell, permCell);
+    return tr;
+  }));
+}
+
 function editUser(name) {
   const user = users.find(item => item.name === name);
   $("user-name").value = user ? user.name : "";
@@ -411,7 +473,16 @@ async function refreshUsers() {
     const selected = $("user-select").value;
     users = result.users;
     renderUserList(selected);
+    renderAccountTable(selected);
     renderConfigUsers();
+    renderConfigOrgs();
+    if (selected && $("user-select").value !== selected) {
+      editUser("");
+      message("所选账户未出现在最新列表中；同步可能尚未完成。");
+    }
+  } catch (error) { message(`读取用户失败：${error.message}`); }
+}
+$("users-refresh").onclick = () => { void refreshUsers(); };
 
 /* ---------------- 页卡切换 ---------------- */
 function showPage(name) {
@@ -435,22 +506,29 @@ for (const tab of document.querySelectorAll(".page-tab")) {
 try {
   const saved = localStorage.getItem("admin-page");
   if (saved) showPage(saved);
-} catch { }    if (selected && $("user-select").value !== selected) {
-      editUser("");
-      message("所选账户未出现在最新列表中；同步可能尚未完成。");
-    }
-  } catch (error) { message(`读取用户失败：${error.message}`); }
-}
-$("users-refresh").onclick = () => { void refreshUsers(); };
+} catch { }
+
 
 /* ---------------- 云端配置管理 ---------------- */
 function renderConfigUsers() {
   const select = $("config-user");
   const current = select.value;
-  const options = [new Option("请选择账户", "")];
-  for (const user of users) options.push(new Option(user.name, user.name));
+  const org = $("config-org").value;
+  const scoped = org ? users.filter(user => user.organization === org) : users;
+  const options = [new Option("全部账户", "")];
+  for (const user of scoped) options.push(new Option(user.name, user.name));
   select.replaceChildren(...options);
-  select.value = users.some(user => user.name === current) ? current : "";
+  select.value = scoped.some(user => user.name === current) ? current : "";
+}
+
+// 组织下拉：用于把配置列表收窄到某个组织。
+function renderConfigOrgs() {
+  const select = $("config-org");
+  const current = select.value;
+  const options = [new Option("全部组织", ""), new Option("未分配组织", "\u0000none")];
+  for (const organization of organizations) options.push(new Option(organization.name, organization.id));
+  select.replaceChildren(...options);
+  select.value = [...select.options].some(item => item.value === current) ? current : "";
 }
 
 // 参数值在配置里是 JSON 值，编辑框统一显示 JSON 文本。
@@ -518,7 +596,7 @@ function renderConfigList(records) {
   const list = $("config-list");
   if (!records.length) {
     list.replaceChildren(Object.assign(document.createElement("p"), {
-      className: "config-empty", textContent: "该账户还没有保存任何云端配置。"
+      className: "config-empty", textContent: "没有已保存的云端配置。"
     }));
     return;
   }
@@ -608,14 +686,12 @@ function renderConfigList(records) {
 
 async function loadConfigurations() {
   const user = $("config-user").value;
-  if (!user) {
-    renderConfigList([]);
-    return;
-  }
+  const org = $("config-org").value;
+  const query = user ? `user=${encodeURIComponent(user)}`
+    : org ? `organization=${encodeURIComponent(org)}` : "";
   try {
-    const result = await adminApi(`admin-configurations?user=${encodeURIComponent(user)}`, "GET");
-    if (typeof result.user !== "string" || !Array.isArray(result.records))
-      throw new Error("配置列表格式无效。");
+    const result = await adminApi(`admin-configurations${query ? "?" + query : ""}`, "GET");
+    if (!Array.isArray(result.records)) throw new Error("配置列表格式无效。");
     if (result.records.some(record => !record || typeof record.id !== "string" ||
         typeof record.name !== "string" || typeof record.model !== "string"))
       throw new Error("配置列表格式无效。");
@@ -623,6 +699,7 @@ async function loadConfigurations() {
   } catch (error) { message(`读取配置失败：${error.message}`); }
 }
 
+$("config-org").onchange = () => { renderConfigUsers(); void loadConfigurations(); };
 $("config-user").onchange = () => { void loadConfigurations(); };
 $("config-reload").onclick = () => { void loadConfigurations(); };
 renderConfigUsers();
