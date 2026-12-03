@@ -86,11 +86,10 @@
       <section class="page" id="page-cloud" role="tabpanel" aria-labelledby="tab-cloud" hidden>
         <section class="card">
           <h2>云端配置</h2>
-          <p class="hint">按账户与协议型号查看已保存的配置。删除不可恢复，仅应在确认 BMS Studio 端不再需要时使用；变更受边缘同步延迟影响，最长约 300 秒。</p>
+          <p class="hint">选择账户后直接列出该账户在各协议型号下的全部配置。展开可编辑参数值（JSON 字符串、数字或 null），保存后写入 KV；删除不可恢复。变更受边缘同步延迟影响，最长约 300 秒。</p>
           <div class="login">
             <label>账户 <select id="config-user"><option value="">请选择账户</option></select></label>
-            <label>协议型号 <input id="config-model" placeholder="例如 DC24S_7030" autocomplete="off"></label>
-            <button type="button" id="config-load">查询</button>
+            <button type="button" class="secondary" id="config-reload">刷新</button>
           </div>
           <div id="config-list"></div>
         </section>

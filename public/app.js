@@ -453,33 +453,146 @@ function renderConfigUsers() {
   select.value = users.some(user => user.name === current) ? current : "";
 }
 
+// 参数值在配置里是 JSON 值，编辑框统一显示 JSON 文本。
+function formatFieldValue(value) {
+  return value === undefined ? "null" : JSON.stringify(value);
+}
+
+function parseFieldValue(text) {
+  const parsed = JSON.parse(text);
+  if (parsed === null || typeof parsed === "string") return parsed;
+  if (typeof parsed === "number" && Number.isFinite(parsed)) return parsed;
+  throw new Error("参数值只能是 JSON 字符串、数字或 null。");
+}
+
+function renderConfigDetail(record, onDirty) {
+  const detail = document.createElement("div");
+  detail.className = "config-detail";
+  detail.hidden = true;
+  for (const group of record.groups || []) {
+    const fields = (group.fields || []).filter(field => field && typeof field.id === "string");
+    if (!fields.length) continue;
+    const section = document.createElement("div");
+    section.className = "config-group";
+    const heading = document.createElement("h4");
+    heading.textContent = group.id || "未命名分组";
+    section.append(heading);
+    for (const field of fields) {
+      const row = document.createElement("label");
+      row.className = "config-field";
+      const caption = document.createElement("span");
+      caption.textContent = field.id;
+      caption.title = `${field.dataType || ""} ${field.unit || ""}`.trim();
+      const input = document.createElement("input");
+      input.value = formatFieldValue(field.value);
+      input.dataset.group = group.id;
+      input.dataset.field = field.id;
+      input.setAttribute("aria-label", `${group.id} ${field.id}`);
+      input.addEventListener("change", () => {
+        try {
+          field.value = parseFieldValue(input.value);
+          input.value = formatFieldValue(field.value);
+          input.removeAttribute("aria-invalid");
+          record.dirty = true;
+          if (onDirty) onDirty();
+        } catch (error) {
+          input.setAttribute("aria-invalid", "true");
+          message(error.message);
+        }
+      });
+      row.append(caption, input);
+      section.append(row);
+    }
+    detail.append(section);
+  }
+  if (!detail.children.length) {
+    const empty = document.createElement("p");
+    empty.className = "config-empty";
+    empty.textContent = "该配置没有可编辑的参数项。";
+    detail.append(empty);
+  }
+  return detail;
+}
+
 function renderConfigList(records) {
   const list = $("config-list");
   if (!records.length) {
     list.replaceChildren(Object.assign(document.createElement("p"), {
-      className: "config-empty", textContent: "该账户在此型号下没有已保存的配置。"
+      className: "config-empty", textContent: "该账户还没有保存任何云端配置。"
     }));
     return;
   }
   list.replaceChildren(...records.map(record => {
-    const row = document.createElement("div");
-    row.className = "config-row";
+    const card = document.createElement("div");
+    card.className = "config-card";
+
+    const head = document.createElement("div");
+    head.className = "config-head";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "config-toggle";
+    toggle.setAttribute("aria-expanded", "false");
     const name = document.createElement("strong");
     name.textContent = record.name;
+    const model = document.createElement("code");
+    model.textContent = record.model || "";
+    const count = document.createElement("small");
+    const total = (record.groups || []).reduce((sum, g) => sum + (g.fields || []).length, 0);
+    count.textContent = `${total} 项`;
+    toggle.append(name, model, count);
+
     const time = document.createElement("time");
     const saved = record.savedAt ? new Date(record.savedAt) : null;
     time.textContent = saved && !Number.isNaN(saved.getTime()) ? saved.toLocaleString() : "";
+
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "secondary";
+    save.textContent = "保存";
+    save.disabled = true;
+
+    const detail = renderConfigDetail(record, () => { save.disabled = false; });
+
     const remove = document.createElement("button");
-    remove.className = "danger";
     remove.type = "button";
+    remove.className = "danger";
     remove.textContent = "删除";
-    remove.onclick = async () => {
-      if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
+
+    head.append(toggle, time, save, remove);
+
+    toggle.onclick = () => {
+      detail.hidden = !detail.hidden;
+      toggle.setAttribute("aria-expanded", detail.hidden ? "false" : "true");
+    };
+
+    save.onclick = async () => {
       const user = $("config-user").value;
-      const model = $("config-model").value.trim();
+      if (!user) return;
+      save.disabled = true;
+      try {
+        const groups = (record.groups || []).map(group => ({
+          id: group.id,
+          fields: (group.fields || []).map(field => ({ id: field.id, value: field.value }))
+        }));
+        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
+          "PUT", JSON.stringify({ groups }));
+        record.dirty = false;
+        save.disabled = true;
+        message(`已保存配置“${record.name}”，其他节点可能暂时仍显示旧数据。`, true);
+      } catch (error) {
+        message(`保存配置失败：${error.message}`);
+        save.disabled = false;
+      }
+    };
+
+    remove.onclick = async () => {
+      const user = $("config-user").value;
+      if (!user) return;
+      if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
       remove.disabled = true;
       try {
-        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(model)}&id=${encodeURIComponent(record.id)}`, "DELETE");
+        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
+          "DELETE");
         message(`已删除配置“${record.name}”。其他节点可能暂时仍显示旧数据。`, true);
         await loadConfigurations();
       } catch (error) {
@@ -487,29 +600,31 @@ function renderConfigList(records) {
         remove.disabled = false;
       }
     };
-    row.append(name, time, remove);
-    return row;
+
+    card.append(head, detail);
+    return card;
   }));
 }
 
 async function loadConfigurations() {
   const user = $("config-user").value;
-  const model = $("config-model").value.trim();
-  if (!user) { message("请先选择账户。"); return; }
-  if (!model || !/^[A-Za-z0-9_-]+$/.test(model) || model.length > 200) {
-    message("协议型号格式无效，只能包含字母、数字、下划线和短横线。");
+  if (!user) {
+    renderConfigList([]);
     return;
   }
   try {
-    const result = await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(model)}`, "GET");
-    if (typeof result.user !== "string" || typeof result.model !== "string" || !Array.isArray(result.records))
+    const result = await adminApi(`admin-configurations?user=${encodeURIComponent(user)}`, "GET");
+    if (typeof result.user !== "string" || !Array.isArray(result.records))
       throw new Error("配置列表格式无效。");
-    if (result.records.some(record => !record || typeof record.id !== "string" || typeof record.name !== "string"))
+    if (result.records.some(record => !record || typeof record.id !== "string" ||
+        typeof record.name !== "string" || typeof record.model !== "string"))
       throw new Error("配置列表格式无效。");
     renderConfigList(result.records);
   } catch (error) { message(`读取配置失败：${error.message}`); }
 }
-$("config-load").onclick = () => { void loadConfigurations(); };
+
+$("config-user").onchange = () => { void loadConfigurations(); };
+$("config-reload").onclick = () => { void loadConfigurations(); };
 renderConfigUsers();
 $("user-select").onchange = () => editUser($("user-select").value);
 $("user-show-password").onchange = () => { $("user-password").type = $("user-show-password").checked ? "text" : "password"; };

@@ -124,30 +124,82 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     }
     if (url.pathname === "/api/admin-configurations") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
-      if (request.method !== "GET" && request.method !== "DELETE") return reply({ error: "Method not allowed" }, 405);
+      if (!["GET", "PUT", "DELETE"].includes(request.method)) return reply({ error: "Method not allowed" }, 405);
       const name = url.searchParams.get("user");
-      const model = url.searchParams.get("model");
       if (url.searchParams.getAll("user").length !== 1 || !name || !validName(name))
         return reply({ error: "Invalid user" }, 400);
-      if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
-          !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
       const accountRecord = await account(kv, name);
       if (!accountRecord) return reply({ error: "User not found" }, 404);
+      const id = await userId(name);
+
+      // 型号清单来自协议快照，遍历它能覆盖该账户保存过的全部配置。
+      // KV 没有 list，只能按已知型号逐个探测。
+      const knownModels = async () => {
+        const snapshot = await kv.get("database-snapshot", { type: "text" });
+        if (snapshot == null) return [];
+        const parsed = JSON.parse(snapshot);
+        if (!parsed || !Array.isArray(parsed.tables)) return [];
+        return [...new Set(parsed.tables.map(table => table && table.name).filter(value =>
+          typeof value === "string" && value.length <= 200 && /^[A-Za-z0-9_-]+$/.test(value)))];
+      };
+
+      if (request.method === "GET") {
+        const models = await knownModels();
+        const rows = await Promise.all(models.map(async model => {
+          const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
+          const stored = await kv.get(`configs-v1:${id}:${modelHash}`, { type: "text" });
+          if (stored == null) return [];
+          const list = JSON.parse(stored);
+          if (!Array.isArray(list)) throw new Error("Stored configurations are invalid");
+          return list.map(record => ({
+            id: record.id, name: record.name, savedAt: record.savedAt, model,
+            groups: record.data && Array.isArray(record.data.groups) ? record.data.groups : []
+          }));
+        }));
+        return reply({ user: name, records: rows.flat() });
+      }
+
+      const model = url.searchParams.get("model");
+      if (url.searchParams.getAll("model").length !== 1 || !model || model.length > 200 ||
+          !/^[A-Za-z0-9_-]+$/.test(model)) return reply({ error: "Invalid model" }, 400);
+      const configId = url.searchParams.get("id");
+      if (url.searchParams.getAll("id").length !== 1 || !configId || configId.length > 64)
+        return reply({ error: "Invalid configuration id" }, 400);
       const modelHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(model)));
-      const key = `configs-v1:${await userId(name)}:${modelHash}`;
+      const key = `configs-v1:${id}:${modelHash}`;
       const stored = await kv.get(key, { type: "text" });
       const records = stored == null ? [] : JSON.parse(stored);
       if (!Array.isArray(records)) throw new Error("Stored configurations are invalid");
-      if (request.method === "GET")
-        return reply({ user: name, model, records: records.map(record => ({
-          id: record.id, name: record.name, savedAt: record.savedAt })) });
-      const id = url.searchParams.get("id");
-      if (url.searchParams.getAll("id").length !== 1 || !id || id.length > 64)
-        return reply({ error: "Invalid configuration id" }, 400);
-      const index = records.findIndex(record => record && record.id === id);
+      const index = records.findIndex(record => record && record.id === configId);
       if (index < 0) return reply({ error: "Configuration not found" }, 404);
-      records.splice(index, 1);
-      await kv.put(key, JSON.stringify(records));
+
+      if (request.method === "DELETE") {
+        records.splice(index, 1);
+        await kv.put(key, JSON.stringify(records));
+        return reply({ ok: true });
+      }
+
+      // PUT：只替换参数值，保留协议的字段结构，避免破坏读取时的类型与偏移。
+      const input = await body(request, limit);
+      if (!input || !Array.isArray(input.groups)) return reply({ error: "Invalid configuration" }, 400);
+      const target = records[index];
+      const groups = target.data && Array.isArray(target.data.groups) ? target.data.groups : [];
+      for (const patch of input.groups) {
+        if (!patch || typeof patch.id !== "string" || !Array.isArray(patch.fields))
+          return reply({ error: "Invalid configuration" }, 400);
+        const group = groups.find(item => item && item.id === patch.id);
+        if (!group || !Array.isArray(group.fields)) continue;
+        for (const field of patch.fields) {
+          if (!field || typeof field.id !== "string") continue;
+          const slot = group.fields.find(item => item && item.id === field.id);
+          if (!slot) continue;
+          if (field.value === null || typeof field.value === "string" ||
+              (typeof field.value === "number" && Number.isFinite(field.value))) slot.value = field.value;
+        }
+      }
+      const value = JSON.stringify(records);
+      if (encoder.encode(value).length > limit) return reply({ error: "Configuration storage limit exceeded" }, 413);
+      await kv.put(key, value);
       return reply({ ok: true });
     }
     if (url.pathname === "/api/users") {
