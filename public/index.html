@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>协议数据库管理</title>
-  <link rel="stylesheet" href="style.css?v=org-en-20261205">
+  <link rel="stylesheet" href="style.css?v=manage-ui-20261205">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script type="module" src="app.js?v=org-en-20261205"></script>
+  <script type="module" src="app.js?v=manage-ui-20261205"></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -35,54 +35,93 @@
                 aria-selected="false" aria-controls="page-database" data-page="database">协议数据库</button>
       </nav>
 
-      <section class="page" id="page-accounts" role="tabpanel" aria-labelledby="tab-accounts">
-        <section class="card">
-          <h2>组织</h2>
-          <form id="organization-form" class="login">
-            <label>组织名称（中文） <input id="organization-name" maxlength="100" required></label>
-            <label>组织名称（英文） <input id="organization-name-en" maxlength="100" placeholder="留空则英文界面显示中文名"></label>
-            <button type="submit">创建组织</button>
-            <button type="button" class="secondary" id="organizations-refresh">刷新</button>
-          </form>
+      <section class="page accounts-page" id="page-accounts" role="tabpanel" aria-labelledby="tab-accounts">
+        <!-- 组织：左侧列表直接可选中编辑，右侧是新建/编辑表单。
+             以前只有"创建"，改不了也删不掉，实际操作里必须能改错名、清理废组织。 -->
+        <section class="card org-card">
+          <div class="card-head">
+            <h2>组织</h2>
+            <div class="card-head-actions">
+              <span id="org-count" class="card-count"></span>
+              <button type="button" class="text-button" id="organizations-refresh">刷新</button>
+            </div>
+          </div>
+          <div class="org-split">
+            <div id="org-list" class="org-list" role="listbox" aria-label="组织列表"></div>
+            <form id="organization-form" class="stack-form org-form">
+              <p id="org-form-title" class="form-title">新建组织</p>
+              <label>名称（中文）
+                <input id="organization-name" maxlength="100" required placeholder="例如：德诚四方">
+              </label>
+              <label>名称（英文）
+                <input id="organization-name-en" maxlength="100" placeholder="留空则英文界面显示中文名">
+              </label>
+              <div class="form-actions">
+                <button type="submit" id="organization-submit">创建组织</button>
+                <button type="button" class="secondary" id="organization-cancel" hidden>取消编辑</button>
+                <button type="button" class="danger" id="organization-delete" hidden>删除组织</button>
+              </div>
+            </form>
+          </div>
         </section>
 
-        <section class="card">
-          <h2>账户</h2>
-          <div class="account-table-wrap">
-            <table class="account-table">
-              <thead>
-                <tr>
-                  <th scope="col">账号</th>
-                  <th scope="col">组织</th>
-                  <th scope="col">状态</th>
-                  <th scope="col">权限</th>
-                </tr>
-              </thead>
-              <tbody id="account-rows"></tbody>
-            </table>
+        <!-- 账户：表格只做浏览与选择，编辑统一在右侧表单，避免表单被表格推走。 -->
+        <section class="card account-card">
+          <div class="card-head">
+            <h2>账户</h2>
+            <div class="card-head-actions">
+              <span id="account-count" class="card-count"></span>
+              <button type="button" class="text-button" id="users-refresh">刷新</button>
+              <button type="button" class="primary compact" id="user-new">新建账户</button>
+            </div>
           </div>
-          <form id="user-form" class="login">
-            <label>账户 <select id="user-select"><option value="">新建账户</option></select></label>
-            <label>账号 <input id="user-name" autocomplete="off" required></label>
-            <label>组织 <select id="user-organization" required><option value="">请选择组织</option></select></label>
-            <label>密码 <input id="user-password" type="password" autocomplete="new-password" required></label>
-            <label><input id="user-show-password" type="checkbox"> 显示密码</label>
-            <label><input id="user-enabled" type="checkbox" checked> 启用</label>
-            <fieldset class="user-permissions">
-              <legend>功能权限</legend>
-              <label><input type="checkbox" name="permission" value="device_read" checked> 设备读取</label>
-              <label><input type="checkbox" name="permission" value="parameter_write"> 参数写入</label>
-              <label><input type="checkbox" name="permission" value="cloud_read" checked> 云配置读取</label>
-              <label><input type="checkbox" name="permission" value="cloud_write"> 云配置保存</label>
-              <label><input type="checkbox" name="permission" value="device_switch"> 充放电开关</label>
-              <label><input type="checkbox" name="permission" value="calibration"> 零点及电压电流校准</label>
-              <label><input type="checkbox" name="permission" value="restart"> BMS 重启</label>
-              <label><input type="checkbox" name="permission" value="debug_send"> 通信调试发送</label>
-              <label><input type="checkbox" name="permission" value="clock_sync"> 自动校时</label>
-            </fieldset>
-            <button type="submit">保存用户</button>
-            <button type="button" class="secondary" id="users-refresh">刷新</button>
-          </form>
+          <div class="account-split">
+            <div class="account-table-wrap">
+              <table class="account-table">
+                <thead>
+                  <tr>
+                    <th scope="col">账号</th>
+                    <th scope="col">组织</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">权限</th>
+                    <th scope="col" class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="account-rows"></tbody>
+              </table>
+            </div>
+            <form id="user-form" class="stack-form user-form">
+              <p id="user-form-title" class="form-title">新建账户</p>
+              <label>账号
+                <input id="user-name" autocomplete="off" required placeholder="登录用户名">
+              </label>
+              <label>组织
+                <select id="user-organization" required><option value="">请选择组织</option></select>
+              </label>
+              <label>密码
+                <input id="user-password" type="password" autocomplete="new-password" required placeholder="请输入新密码">
+              </label>
+              <label class="inline-check"><input id="user-show-password" type="checkbox"> 显示密码</label>
+              <label class="inline-check"><input id="user-enabled" type="checkbox" checked> 启用该账户</label>
+              <fieldset class="user-permissions">
+                <legend>功能权限</legend>
+                <label><input type="checkbox" name="permission" value="device_read" checked> 设备读取</label>
+                <label><input type="checkbox" name="permission" value="parameter_write"> 参数写入</label>
+                <label><input type="checkbox" name="permission" value="cloud_read" checked> 云配置读取</label>
+                <label><input type="checkbox" name="permission" value="cloud_write"> 云配置保存</label>
+                <label><input type="checkbox" name="permission" value="device_switch"> 充放电开关</label>
+                <label><input type="checkbox" name="permission" value="calibration"> 零点及电压电流校准</label>
+                <label><input type="checkbox" name="permission" value="restart"> BMS 重启</label>
+                <label><input type="checkbox" name="permission" value="debug_send"> 通信调试发送</label>
+                <label><input type="checkbox" name="permission" value="clock_sync"> 自动校时</label>
+              </fieldset>
+              <div class="form-actions">
+                <button type="submit" id="user-submit">保存账户</button>
+                <button type="button" class="secondary" id="user-cancel" hidden>取消编辑</button>
+                <button type="button" class="danger" id="user-delete" hidden>删除账户</button>
+              </div>
+            </form>
+          </div>
         </section>
       </section>
 

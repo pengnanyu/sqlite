@@ -39,6 +39,20 @@ const validOrganization = value => typeof value === "string" && /^[0-9a-f]{32}$/
 // 英文名可空，此时两端都回退到中文名，不会出现空白。
 const validOrgText = value => typeof value === "string" && value.trim().length > 0 && value.trim().length <= 100;
 
+// 配置文档是单一聚合键 { "<account>|<model>": [...] }。
+// 删除账户/组织时要按 owner 清理，单独抽出来复用。
+async function readAllConfigsForCleanup(kv) {
+  const stored = await kv.get(CONFIGS_KEY, { type: "text" });
+  if (stored == null) return {};
+  try {
+    const parsed = JSON.parse(stored);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    console.warn("Stored configuration document is unreadable");
+    return {};
+  }
+}
+
 async function organizations(kv) {
   const stored = await kv.get("organizations-v1", { type: "text" });
   const list = stored == null ? [] : JSON.parse(stored);
@@ -148,7 +162,7 @@ async function authenticated(request, kv) {
   return ages.some(age => age >= 0 && age < syncWindow) ? sessionPending : null;
 }
 
-async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol = false) {
+export async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol = false) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   const kv = new EdgeKV({ namespace });
   try {
@@ -156,21 +170,86 @@ async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       const list = await organizations(kv);
       if (request.method === "GET") return reply({ organizations: list });
-      if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
-      const input = await body(request, 4096);
-      if (!input || !validOrgText(input.name) ||
-          (input.nameEn != null && input.nameEn !== "" && !validOrgText(input.nameEn)))
-        return reply({ error: "Invalid organization name" }, 400);
-      const name = input.name.trim();
-      const nameEn = typeof input.nameEn === "string" && input.nameEn.trim() ? input.nameEn.trim() : null;
-      if (list.some(item => item.name.toLowerCase() === name.toLowerCase()))
-        return reply({ error: "Organization already exists" }, 409);
-      if (nameEn && list.some(item => item.nameEn && item.nameEn.toLowerCase() === nameEn.toLowerCase()))
-        return reply({ error: "Organization already exists" }, 409);
-      const organization = { id: randomHex(16), name, nameEn };
-      list.push(organization);
-      await kv.put("organizations-v1", JSON.stringify(list));
-      return reply({ organization });
+
+      // 校验并规整组织名，返回 { name, nameEn } 或错误信息。
+      const readOrgInput = input => {
+        if (!input || !validOrgText(input.name) ||
+            (input.nameEn != null && input.nameEn !== "" && !validOrgText(input.nameEn))) return null;
+        const name = input.name.trim();
+        const nameEn = typeof input.nameEn === "string" && input.nameEn.trim() ? input.nameEn.trim() : null;
+        return { name, nameEn };
+      };
+      // 名称唯一性：中英文名都查重，但排除组织自身（编辑时不该和自己冲突）。
+      const nameTaken = (candidate, selfId) => list.some(item => item.id !== selfId &&
+        (item.name.toLowerCase() === candidate.name.toLowerCase() ||
+         (candidate.nameEn && item.nameEn && item.nameEn.toLowerCase() === candidate.nameEn.toLowerCase())));
+
+      if (request.method === "POST") {
+        const input = readOrgInput(await body(request, 4096));
+        if (!input) return reply({ error: "Invalid organization name" }, 400);
+        if (nameTaken(input, null)) return reply({ error: "Organization already exists" }, 409);
+        const organization = { id: randomHex(16), name: input.name, nameEn: input.nameEn };
+        list.push(organization);
+        await kv.put("organizations-v1", JSON.stringify(list));
+        return reply({ organization });
+      }
+
+      if (request.method === "PUT") {
+        const id = url.searchParams.get("id");
+        if (url.searchParams.getAll("id").length !== 1 || !validOrganization(id))
+          return reply({ error: "Invalid organization" }, 400);
+        const index = list.findIndex(item => item.id === id);
+        if (index < 0) return reply({ error: "Organization not found" }, 404);
+        const input = readOrgInput(await body(request, 4096));
+        if (!input) return reply({ error: "Invalid organization name" }, 400);
+        if (nameTaken(input, id)) return reply({ error: "Organization already exists" }, 409);
+        const organization = { id, name: input.name, nameEn: input.nameEn };
+        list[index] = organization;
+        await kv.put("organizations-v1", JSON.stringify(list));
+        return reply({ organization });
+      }
+
+      if (request.method === "DELETE") {
+        const id = url.searchParams.get("id");
+        if (url.searchParams.getAll("id").length !== 1 || !validOrganization(id))
+          return reply({ error: "Invalid organization" }, 400);
+        if (!list.some(item => item.id === id)) return reply({ error: "Organization not found" }, 404);
+
+        // 先找出该组织下的账户。默认拒绝：组织下还有人就不能删，
+        // 避免误操作把一批账户一并清掉。
+        const names = await accountIndex(kv);
+        const members = [];
+        for (const accountName of names) {
+          const user = await account(kv, accountName);
+          if (!user) continue;
+          let organization = null;
+          try { organization = organizationFor(user); }
+          catch { organization = null; }
+          if (organization === id) members.push(accountName);
+        }
+        const force = url.searchParams.get("force") === "1";
+        if (members.length && !force) return reply({ error: "Organization has members", members: members.length }, 409);
+
+        // 强行删除：连同账户与它们的云端配置一起清掉，
+        // 否则配置会留在 KV 里，按 owner 反查组织时指向一个已删除的组织。
+        if (members.length) {
+          const store = await readAllConfigsForCleanup(kv);
+          for (const member of members) {
+            for (const slot of Object.keys(store)) {
+              if (slot.slice(0, slot.lastIndexOf("|")) === member) delete store[slot];
+            }
+            await kv.delete(`session-v1:${await userId(member)}`);
+            await kv.delete(`account-v1:${await userId(member)}`);
+          }
+          await kv.put(CONFIGS_KEY, JSON.stringify(store));
+          const remaining = (await accountIndex(kv)).filter(name => !members.includes(name));
+          await kv.put("account-index-v1", JSON.stringify(remaining));
+        }
+        await kv.put("organizations-v1", JSON.stringify(list.filter(item => item.id !== id)));
+        return reply({ ok: true, removed: members.length });
+      }
+
+      return reply({ error: "Method not allowed" }, 405);
     }
     if (url.pathname === "/api/admin-configurations") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
@@ -295,6 +374,27 @@ async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol
           return user ? { name, enabled: user.enabled, permissions: permissionsFor(user), organization: organizationFor(user) } : null;
         }));
         return reply({ users: users.filter(Boolean) });
+      }
+      if (request.method === "DELETE") {
+        const requested = url.searchParams.get("name");
+        if (url.searchParams.getAll("name").length !== 1 || !requested || !validName(requested))
+          return reply({ error: "Invalid user" }, 400);
+        // 大小写不敏感定位账户，删除时用规范名，避免只删掉同名不同大小写中的一个。
+        const name = await canonicalName(kv, requested);
+        if (!name) return reply({ error: "User not found" }, 404);
+        // 会话、账户记录与云端配置一并清理：只删账户会留下能继续解析的会话，
+        // 配置也会挂在已不存在的 owner 上。
+        const store = await readAllConfigsForCleanup(kv);
+        let removedConfigs = 0;
+        for (const slot of Object.keys(store)) {
+          if (slot.slice(0, slot.lastIndexOf("|")) === name) { delete store[slot]; removedConfigs++; }
+        }
+        if (removedConfigs) await kv.put(CONFIGS_KEY, JSON.stringify(store));
+        await kv.delete(`session-v1:${await userId(name)}`);
+        await kv.delete(`account-v1:${await userId(name)}`);
+        const remaining = (await accountIndex(kv)).filter(item => item !== name);
+        await kv.put("account-index-v1", JSON.stringify(remaining));
+        return reply({ ok: true, name, removedConfigs });
       }
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);

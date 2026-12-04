@@ -366,6 +366,86 @@ function renderOrganizations(selected = "") {
   $("user-organization").value = selected;
 }
 
+// 组织列表（左栏）：一项一行，名称 + 成员数，选中即进入编辑。
+let editingOrgId = null;
+
+function organizationMembers(id) {
+  return users.filter(user => user.organization === id).length;
+}
+
+function renderOrganizationList() {
+  const list = $("org-list");
+  $("org-count").textContent = organizations.length ? `${organizations.length} 个` : "";
+  if (!organizations.length) {
+    const empty = document.createElement("p");
+    empty.className = "list-empty";
+    empty.textContent = "还没有组织，在右侧创建。";
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...organizations.map(organization => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "org-item" + (organization.id === editingOrgId ? " active" : "");
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", organization.id === editingOrgId ? "true" : "false");
+    const title = document.createElement("span");
+    title.className = "org-item-name";
+    title.textContent = organization.name;
+    title.title = organizationLabel(organization);
+    const meta = document.createElement("span");
+    meta.className = "org-item-meta";
+    const count = organizationMembers(organization.id);
+    meta.textContent = organization.nameEn
+      ? `${organization.nameEn} · ${count} 人`
+      : count ? `${count} 人` : "无成员";
+    button.append(title, meta);
+    button.onclick = () => editOrganization(organization.id);
+    return button;
+  }));
+}
+
+function editOrganization(id) {
+  const organization = organizations.find(item => item.id === id);
+  editingOrgId = organization ? id : null;
+  $("organization-name").value = organization ? organization.name : "";
+  $("organization-name-en").value = organization?.nameEn || "";
+  $("org-form-title").textContent = organization ? "编辑组织" : "新建组织";
+  $("organization-submit").textContent = organization ? "保存修改" : "创建组织";
+  $("organization-cancel").hidden = !organization;
+  $("organization-delete").hidden = !organization;
+  renderOrganizationList();
+  if (organization) $("organization-name").focus();
+}
+
+$("organization-cancel").onclick = () => editOrganization(null);
+
+$("organization-delete").onclick = async () => {
+  const organization = organizations.find(item => item.id === editingOrgId);
+  if (!organization) return;
+  const members = organizationMembers(organization.id);
+  // 组织下还有人时不直接删：先告知数量，让管理员明确选择是"去清人"还是"一并删"。
+  const prompt = members
+    ? `组织「${organization.name}」下有 ${members} 个账户。\n\n一并删除会同时移除这些账户及其云端配置，且无法恢复。\n\n确定要连同账户一起删除吗？`
+    : `确定删除组织「${organization.name}」吗？`;
+  if (!confirm(prompt)) return;
+  setBusy(true);
+  try {
+    const query = `organizations?id=${encodeURIComponent(organization.id)}${members ? "&force=1" : ""}`;
+    const result = await adminApi(query, "DELETE");
+    editOrganization(null);
+    // 连同账户删除时，本地 users 也一并剔除，避免列表里留下已不存在的账户。
+    if (members) users = users.filter(user => user.organization !== organization.id);
+    await refreshOrganizations();
+    renderOrganizationList();
+    renderAccountTable(selectedUser);
+    renderConfigOrgs();
+    await loadConfigurations();
+    message(`组织已删除${result.removed ? `，同时移除 ${result.removed} 个账户` : ""}。`, true);
+  } catch (error) { message(`删除组织失败：${error.message}`); }
+  finally { setBusy(false); }
+};
+
 async function refreshOrganizations() {
   const result = await adminApi("organizations", "GET");
   if (!Array.isArray(result.organizations) || result.organizations.some(item =>
@@ -375,6 +455,7 @@ async function refreshOrganizations() {
   const selected = $("user-organization").value;
   organizations = result.organizations;
   renderOrganizations(selected);
+  renderOrganizationList();
   if (selected && $("user-organization").value !== selected) throw new Error("所选组织未出现在最新列表中；同步可能尚未完成。");
   // 配置的组织名来自账户资料，组织刷新后同步列表与详情表头。
   renderConfigList(filterConfigurations());
@@ -385,31 +466,36 @@ $("organizations-refresh").onclick = async () => {
   try { await refreshOrganizations(); message("组织列表已刷新。", true); }
   catch (error) { message(`读取组织失败：${error.message}`); }
 };
+
 $("organization-form").onsubmit = async event => {
   event.preventDefault();
   const name = $("organization-name").value.trim();
   const nameEn = $("organization-name-en").value.trim();
   if (!name) return message("请输入组织名称。");
+  const editing = organizations.find(item => item.id === editingOrgId);
   setBusy(true);
   try {
-    const result = await adminApi("organizations", "POST", JSON.stringify({ name, nameEn: nameEn || null }));
-    if (!result.organization || typeof result.organization.id !== "string" || result.organization.name !== name)
-      throw new Error("组织创建响应无效。");
-    organizations.push(result.organization);
-    renderOrganizations(result.organization.id);
-    $("organization-name").value = "";
-    $("organization-name-en").value = "";
-    message("组织已创建；其他节点可能暂时仍显示旧数据。", true);
-  } catch (error) { message(`创建组织失败：${error.message}`); }
+    if (editing) {
+      const result = await adminApi(`organizations?id=${encodeURIComponent(editing.id)}`, "PUT",
+        JSON.stringify({ name, nameEn: nameEn || null }));
+      if (!result.organization || result.organization.id !== editing.id)
+        throw new Error("组织更新响应无效。");
+      await refreshOrganizations();
+      renderAccountTable(selectedUser);
+      message("组织已更新。", true);
+    } else {
+      const result = await adminApi("organizations", "POST", JSON.stringify({ name, nameEn: nameEn || null }));
+      if (!result.organization || typeof result.organization.id !== "string" || result.organization.name !== name)
+        throw new Error("组织创建响应无效。");
+      organizations.push(result.organization);
+      editOrganization(result.organization.id);
+      await refreshOrganizations();
+      renderAccountTable(selectedUser);
+      message("组织已创建；其他节点可能暂时仍显示旧数据。", true);
+    }
+  } catch (error) { message(`${editing ? "更新" : "创建"}组织失败：${error.message}`); }
   finally { setBusy(false); }
 };
-
-function renderUserList(selected) {
-  const options = [new Option("新建账户", "")];
-  for (const user of users) options.push(new Option(`${user.name} (${user.enabled ? "启用" : "停用"})`, user.name));
-  $("user-select").replaceChildren(...options);
-  $("user-select").value = users.some(user => user.name === selected) ? selected : "";
-}
 
 // 账户表格：默认列出全部账户，点击行载入表单。
 const permissionLabels = {
@@ -418,6 +504,8 @@ const permissionLabels = {
   restart: "重启", debug_send: "调试发送", clock_sync: "自动校时"
 };
 
+let selectedUser = "";
+
 function organizationName(account) {
   if (!account || !account.organization) return "未分配";
   const found = organizations.find(item => item.id === account.organization);
@@ -425,13 +513,15 @@ function organizationName(account) {
 }
 
 function renderAccountTable(selected) {
+  selectedUser = selected || "";
   const body = $("account-rows");
+  $("account-count").textContent = users.length ? `${users.length} 个` : "";
   if (!users.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 4;
+    td.colSpan = 5;
     td.className = "account-empty";
-    td.textContent = "还没有账户，使用下方表单创建。";
+    td.textContent = "还没有账户，点击右上角「新建账户」。";
     tr.append(td);
     body.replaceChildren(tr);
     return;
@@ -440,11 +530,7 @@ function renderAccountTable(selected) {
     const tr = document.createElement("tr");
     tr.className = user.name === selected ? "active" : "";
     tr.tabIndex = 0;
-    tr.onclick = () => {
-      $("user-select").value = user.name;
-      editUser(user.name);
-      renderAccountTable(user.name);
-    };
+    tr.onclick = () => editUser(user.name);
     tr.onkeydown = event => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tr.click(); }
     };
@@ -466,13 +552,48 @@ function renderAccountTable(selected) {
     permCell.className = "account-perms";
     permCell.textContent = (user.permissions || []).map(key => permissionLabels[key] || key).join("、");
 
-    tr.append(nameCell, orgCell, stateCell, permCell);
+    // 操作列放删除按钮：点行是编辑，点按钮是删除，两者不冲突。
+    const actionCell = document.createElement("td");
+    actionCell.className = "col-actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "row-action danger-text";
+    remove.textContent = "删除";
+    remove.title = `删除账户 ${user.name}`;
+    remove.onclick = event => {
+      event.stopPropagation();
+      void deleteUser(user);
+    };
+    actionCell.append(remove);
+
+    tr.append(nameCell, orgCell, stateCell, permCell, actionCell);
     return tr;
   }));
 }
 
+async function deleteUser(user) {
+  if (!confirm(`确定删除账户「${user.name}」吗？\n\n该账户的登录会话与已保存的云端配置会一并删除，无法恢复。`)) return;
+  setBusy(true);
+  try {
+    await adminApi(`users?name=${encodeURIComponent(user.name)}`, "DELETE");
+    users = users.filter(item => item.name !== user.name);
+    if (selectedUser === user.name) editUser("");
+    renderAccountTable(selectedUser);
+    renderOrganizationList();
+    renderConfigOrgs();
+    await loadConfigurations();
+    message(`账户 ${user.name} 已删除。`, true);
+  } catch (error) { message(`删除账户失败：${error.message}`); }
+  finally { setBusy(false); }
+}
+$("user-delete").onclick = () => {
+  const user = users.find(item => item.name === selectedUser);
+  if (user) void deleteUser(user);
+};
+
 function editUser(name) {
   const user = users.find(item => item.name === name);
+  selectedUser = user ? name : "";
   $("user-name").value = user ? user.name : "";
   $("user-name").readOnly = Boolean(user);
   $("user-password").value = "";
@@ -483,11 +604,19 @@ function editUser(name) {
   $("user-enabled").checked = user ? user.enabled : true;
   renderOrganizations(user?.organization || "");
   $("user-organization").required = !user || Boolean(user.organization);
+  $("user-form-title").textContent = user ? `编辑账户 · ${user.name}` : "新建账户";
+  $("user-submit").textContent = user ? "保存修改" : "创建账户";
+  $("user-cancel").hidden = !user;
+  $("user-delete").hidden = !user;
   if (user?.organization && $("user-organization").value !== user.organization)
     message("该账户的组织尚未同步，请刷新组织列表后再保存。");
   const permissions = user ? user.permissions : ["device_read", "cloud_read"];
   document.querySelectorAll('input[name="permission"]').forEach(input => { input.checked = permissions.includes(input.value); });
+  renderAccountTable(selectedUser);
 }
+
+$("user-cancel").onclick = () => editUser("");
+$("user-new").onclick = () => editUser("");
 
 async function refreshUsers() {
   try {
@@ -495,15 +624,15 @@ async function refreshUsers() {
     if (!Array.isArray(result.users) || result.users.some(user => !user || typeof user.name !== "string" ||
         typeof user.enabled !== "boolean" || !Array.isArray(user.permissions) ||
         (user.organization != null && !/^[0-9a-f]{32}$/.test(user.organization)))) throw new Error("用户列表格式无效。");
-    const selected = $("user-select").value;
+    const selected = selectedUser;
     users = result.users;
-    renderUserList(selected);
     renderAccountTable(selected);
+    renderOrganizationList();
     renderConfigOrgs();
     // 用户名与组织名都要跟着账户列表刷新，配置列表和详情表头同步更新。
     renderConfigList(filterConfigurations());
     updateConfigDetailMeta();
-    if (selected && $("user-select").value !== selected) {
+    if (selected && !users.some(user => user.name === selected)) {
       editUser("");
       message("所选账户未出现在最新列表中；同步可能尚未完成。");
     }

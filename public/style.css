@@ -278,7 +278,11 @@ select {
   background: var(--surface-card);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  padding: 8px 11px;
+  /* 统一行高 36px：input / select / button 并排时上下边缘齐平。
+     input 有 1px 边框各占 1px，button 也有，所以用 height 而不是 min-height，
+     三者内部盒模型一致，视觉高度才真的相同。 */
+  padding: 0 11px;
+  height: 36px;
   min-width: 0;
   transition: border-color .15s, box-shadow .15s;
 }
@@ -1084,5 +1088,255 @@ td button {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+}
+
+/* ===================== 账户与组织页（列表 + 表单双栏） ===================== */
+/*
+  这块是新布局：组织与账户都是"左列表 / 右表单"。
+  目的是让人一眼看到有哪些组织、各有多少人，选中即可改或删，
+  而不是只能新建、想改还得去翻别的地方。
+*/
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--gap-3);
+}
+
+.card-head > h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink-strong);
+  letter-spacing: .005em;
+}
+
+.card-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.card-count {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-button {
+  background: none;
+  border: 1px solid transparent;
+  color: var(--brand-ink);
+  font-size: 12.5px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.text-button:hover {
+  background: var(--brand-soft);
+  border-color: transparent;
+}
+
+/* 双栏：左侧列表固定窄一些，右侧表单自适应。窄屏时上下叠放。 */
+.org-split,
+.account-split {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  gap: var(--gap-4);
+  align-items: start;
+}
+
+.org-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(360px, calc(100vh - 400px));
+  overflow: auto;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.org-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--ink-body);
+}
+
+.org-item:hover {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+
+/* 选中项用品牌色左边条 + 浅底，比整块高亮更轻，列表长了也不刺眼。 */
+.org-item.active {
+  background: var(--surface-card);
+  border-color: var(--brand);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+.org-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.org-item-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-empty {
+  margin: 0;
+  padding: 14px 12px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+/* 竖向表单：标签在上、控件在下，比一行挤满更易读 */
+.stack-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+
+.stack-form > label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  white-space: normal;
+}
+
+.stack-form > label > input,
+.stack-form > label > select {
+  width: 100%;
+}
+
+.stack-form > .inline-check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-2);
+  font-size: 13px;
+  color: var(--ink-body);
+  white-space: nowrap;
+}
+
+.form-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink-strong);
+  padding-bottom: var(--gap-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.form-actions {
+  display: flex;
+  gap: var(--gap-2);
+  flex-wrap: wrap;
+  padding-top: var(--gap-1);
+}
+
+/* 表单里的按钮与输入框同高，一行放两个也不显得高低不齐 */
+.stack-form .form-actions button {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 16px;
+}
+
+/* 删除类按钮放在右侧，和"保存"拉开距离，避免误点 */
+.form-actions > .danger {
+  margin-left: auto;
+}
+
+.user-permissions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--gap-2);
+  margin: 0;
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.user-permissions legend {
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.user-permissions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-body);
+  white-space: nowrap;
+}
+
+/* 账户表格与表单并排：表格自己滚动，高度不再撑满整页 */
+.account-card .account-table-wrap {
+  margin-top: 0;
+  max-height: min(420px, calc(100vh - 340px));
+}
+
+.account-table th.col-actions,
+.account-table td.col-actions {
+  width: 64px;
+  text-align: right;
+}
+
+.row-action {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.row-action.danger-text {
+  color: var(--danger);
+}
+
+.row-action.danger-text:hover {
+  background: var(--danger-soft);
+}
+
+@media (max-width: 900px) {
+  .org-split,
+  .account-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .org-list {
+    max-height: 220px;
   }
 }
