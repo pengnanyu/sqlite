@@ -3,3 +3,4 @@ dist/
 public/vendor/
 .git/
 *.log
+package-lock.json
