@@ -351,9 +351,17 @@ async function adminApi(path, method, body) {
   return result;
 }
 
+// 组织下拉里同时露出中英文名，便于确认 BMS 端英文界面会显示什么。
+function organizationLabel(organization) {
+  if (!organization) return "";
+  return organization.nameEn && organization.nameEn !== organization.name
+    ? `${organization.name} / ${organization.nameEn}` : organization.name;
+}
+
 function renderOrganizations(selected = "") {
   const options = [new Option("未分配组织", "")];
-  for (const organization of organizations) options.push(new Option(organization.name, organization.id));
+  for (const organization of organizations)
+    options.push(new Option(organizationLabel(organization), organization.id));
   $("user-organization").replaceChildren(...options);
   $("user-organization").value = selected;
 }
@@ -361,7 +369,8 @@ function renderOrganizations(selected = "") {
 async function refreshOrganizations() {
   const result = await adminApi("organizations", "GET");
   if (!Array.isArray(result.organizations) || result.organizations.some(item =>
-    !item || typeof item.id !== "string" || typeof item.name !== "string"))
+    !item || typeof item.id !== "string" || typeof item.name !== "string" ||
+    (item.nameEn != null && typeof item.nameEn !== "string")))
     throw new Error("组织列表格式无效。");
   const selected = $("user-organization").value;
   organizations = result.organizations;
@@ -379,15 +388,17 @@ $("organizations-refresh").onclick = async () => {
 $("organization-form").onsubmit = async event => {
   event.preventDefault();
   const name = $("organization-name").value.trim();
+  const nameEn = $("organization-name-en").value.trim();
   if (!name) return message("请输入组织名称。");
   setBusy(true);
   try {
-    const result = await adminApi("organizations", "POST", JSON.stringify({ name }));
+    const result = await adminApi("organizations", "POST", JSON.stringify({ name, nameEn: nameEn || null }));
     if (!result.organization || typeof result.organization.id !== "string" || result.organization.name !== name)
       throw new Error("组织创建响应无效。");
     organizations.push(result.organization);
     renderOrganizations(result.organization.id);
     $("organization-name").value = "";
+    $("organization-name-en").value = "";
     message("组织已创建；其他节点可能暂时仍显示旧数据。", true);
   } catch (error) { message(`创建组织失败：${error.message}`); }
   finally { setBusy(false); }
@@ -410,7 +421,7 @@ const permissionLabels = {
 function organizationName(account) {
   if (!account || !account.organization) return "未分配";
   const found = organizations.find(item => item.id === account.organization);
-  return found ? found.name : "（未同步）";
+  return found ? organizationLabel(found) : "（未同步）";
 }
 
 function renderAccountTable(selected) {
@@ -532,7 +543,7 @@ function renderConfigOrgs() {
   const select = $("config-org");
   const current = select.value;
   const options = [new Option("全部组织", ""), new Option("未分配组织", "\u0000none")];
-  for (const organization of organizations) options.push(new Option(organization.name, organization.id));
+  for (const organization of organizations) options.push(new Option(organizationLabel(organization), organization.id));
   select.replaceChildren(...options);
   select.value = [...select.options].some(item => item.value === current) ? current : "";
 }

@@ -25,6 +25,9 @@ const cors = {
 const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: cors });
 const validName = name => typeof name === "string" && name.length > 0 &&
   new TextDecoder("utf-8").decode(encoder.encode(name)) === name;
+// 账户名比较一律大小写不敏感：用户输入 "Nanyu" 也应能登进 "nanyu"。
+// 但存储键仍按注册时的原始大小写，所以只在"查找"时折叠，不改写已有账户。
+const normalizeName = name => typeof name === "string" ? name.toLowerCase() : name;
 const legacyName = name => /^[a-z0-9][a-z0-9_-]{2,31}$/.test(name);
 const randomHex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), byte => byte.toString(16).padStart(2, "0")).join("");
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -32,12 +35,18 @@ const validPermissions = value => Array.isArray(value) && value.every(item => pe
   new Set(value).size === value.length;
 const validOrganization = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
+// 组织名分中英两份：管理界面填中文，BMS 端英文语言下显示英文名。
+// 英文名可空，此时两端都回退到中文名，不会出现空白。
+const validOrgText = value => typeof value === "string" && value.trim().length > 0 && value.trim().length <= 100;
+
 async function organizations(kv) {
   const stored = await kv.get("organizations-v1", { type: "text" });
   const list = stored == null ? [] : JSON.parse(stored);
   if (!Array.isArray(list) || list.some(item => !item || !validOrganization(item.id) ||
-      typeof item.name !== "string" || !item.name.trim())) throw new Error("Stored organizations are invalid");
-  return list;
+      !validOrgText(item.name) || (item.nameEn != null && !validOrgText(item.nameEn))))
+    throw new Error("Stored organizations are invalid");
+  // 老数据没有 nameEn，这里统一补成 null，调用方不必判 undefined。
+  return list.map(item => ({ id: item.id, name: item.name, nameEn: item.nameEn ?? null }));
 }
 
 function organizationFor(user) {
@@ -88,9 +97,39 @@ async function body(request, max) {
   return JSON.parse(text);
 }
 
-async function account(kv, name) {
+async function accountIndex(kv) {
+  const stored = await kv.get("account-index-v1", { type: "text" });
+  if (stored == null) return [];
+  const names = JSON.parse(stored);
+  if (!Array.isArray(names) || names.some(name => !validName(name))) throw new Error("Stored account index is invalid");
+  return names;
+}
+
+async function readAccount(kv, name) {
   const value = await kv.get(`account-v1:${await userId(name)}`, { type: "text" });
   return value == null ? null : JSON.parse(value);
+}
+
+// 用户名查找统一走这里：先按原样精确查（快，且保留原始大小写），
+// 查不到再按大小写不敏感匹配索引。用户在登录框里把 "Nanyu" 敲成
+// 任意大小写都应能进同一个账户。
+async function account(kv, name) {
+  if (!validName(name)) return null;
+  const exact = await readAccount(kv, name);
+  if (exact) return exact;
+  const wanted = normalizeName(name);
+  for (const candidate of await accountIndex(kv)) {
+    if (normalizeName(candidate) === wanted) return readAccount(kv, candidate);
+  }
+  return null;
+}
+
+// 返回账户的规范名称（注册时的原始大小写），用于会话与令牌。
+async function canonicalName(kv, name) {
+  if (!validName(name)) return null;
+  if (await readAccount(kv, name)) return name;
+  const wanted = normalizeName(name);
+  return (await accountIndex(kv)).find(candidate => normalizeName(candidate) === wanted) ?? null;
 }
 
 async function authenticated(request, kv) {
@@ -109,7 +148,7 @@ async function authenticated(request, kv) {
   return ages.some(age => age >= 0 && age < syncWindow) ? sessionPending : null;
 }
 
-export async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol = false) {
+async function usersApi(request, url, env, adminAuthorized, allowPendingProtocol = false) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   const kv = new EdgeKV({ namespace });
   try {
@@ -119,12 +158,16 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       if (request.method === "GET") return reply({ organizations: list });
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
-      if (!input || typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 100)
+      if (!input || !validOrgText(input.name) ||
+          (input.nameEn != null && input.nameEn !== "" && !validOrgText(input.nameEn)))
         return reply({ error: "Invalid organization name" }, 400);
       const name = input.name.trim();
+      const nameEn = typeof input.nameEn === "string" && input.nameEn.trim() ? input.nameEn.trim() : null;
       if (list.some(item => item.name.toLowerCase() === name.toLowerCase()))
         return reply({ error: "Organization already exists" }, 409);
-      const organization = { id: randomHex(16), name };
+      if (nameEn && list.some(item => item.nameEn && item.nameEn.toLowerCase() === nameEn.toLowerCase()))
+        return reply({ error: "Organization already exists" }, 409);
+      const organization = { id: randomHex(16), name, nameEn };
       list.push(organization);
       await kv.put("organizations-v1", JSON.stringify(list));
       return reply({ organization });
@@ -175,9 +218,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         }
         if (requestedOrg != null) {
           // 组织过滤需要账户归属；只在明确要求时才读账户索引与账户记录。
-          const stored = await kv.get("account-index-v1", { type: "text" });
-          const names = stored == null ? [] : JSON.parse(stored);
-          if (!Array.isArray(names)) throw new Error("Stored account index is invalid");
+          const names = await accountIndex(kv);
           const allowed = new Set();
           for (const accountName of names) {
             if (!validName(accountName)) continue;
@@ -248,8 +289,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
     if (url.pathname === "/api/users") {
       if (!await adminAuthorized(request, env?.ADMIN_TOKEN)) return reply({ error: "Unauthorized" }, 401);
       if (request.method === "GET") {
-        const index = await kv.get("account-index-v1", { type: "text" });
-        const names = index == null ? [] : JSON.parse(index);
+        const names = await accountIndex(kv);
         const users = await Promise.all(names.map(async name => {
           const user = await account(kv, name);
           return user ? { name, enabled: user.enabled, permissions: permissionsFor(user), organization: organizationFor(user) } : null;
@@ -261,7 +301,11 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       if (!input || !validName(input.name) || typeof input.enabled !== "boolean" ||
           (input.permissions !== undefined && !validPermissions(input.permissions)))
         return reply({ error: "Invalid user or password" }, 400);
-      const previous = await account(kv, input.name);
+      // 同名不同大小写视为同一个账户：沿用已存在的规范名称，
+      // 避免库里出现 Nanyu / nanyu 两个指向不同密码的账户。
+      const canonical = await canonicalName(kv, input.name);
+      const accountName = canonical ?? input.name;
+      const previous = await account(kv, accountName);
       const organization = input.organization === undefined ? (previous ? organizationFor(previous) : null) : input.organization;
       if (organization !== null && (!validOrganization(organization) ||
           !(await organizations(kv)).some(item => item.id === organization)))
@@ -281,12 +325,11 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       };
       if (await kv.get("account-fake-salt-secret-v1", { type: "text" }) == null)
         await kv.put("account-fake-salt-secret-v1", randomHex(32));
-      const index = await kv.get("account-index-v1", { type: "text" });
-      const names = index == null ? [] : JSON.parse(index);
-      if (!names.includes(input.name)) names.push(input.name);
-      await kv.put(`account-v1:${await userId(input.name)}`, JSON.stringify(user));
+      const names = await accountIndex(kv);
+      if (!names.includes(accountName)) names.push(accountName);
+      await kv.put(`account-v1:${await userId(accountName)}`, JSON.stringify(user));
       await kv.put("account-index-v1", JSON.stringify(names));
-      return reply({ ok: true });
+      return reply({ ok: true, name: accountName });
     }
     // 用户自助改密：必须带有效会话，并证明知道自己当前的密码。
     // 走和登录一样的 challenge 握手，不额外发明一套校验。
@@ -327,12 +370,16 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
       if (!validName(input.name)) return reply({ error: "Login failed" }, 401);
-      const user = await account(kv, input.name);
+      // 登录允许大小写不一致：先把用户输入解析成账户的规范名称，
+      // 之后的挑战摘要、令牌和会话键都用规范名，避免同一账户派生两份。
+      // 账户不存在时沿用输入值，挑战依然会生成（防止探测账户是否存在）。
+      const name = (await canonicalName(kv, input.name)) ?? input.name;
+      const user = await account(kv, name);
       if (input.action === "challenge") {
         const secret = user ? user.revision :
           await kv.get("account-fake-salt-secret-v1", { type: "text" }) || randomHex(32);
-        const salt = user ? user.salt : (await signature(`salt:${input.name}`, secret)).slice(0, 32);
-        const nameHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(input.name)));
+        const salt = user ? user.salt : (await signature(`salt:${name}`, secret)).slice(0, 32);
+        const nameHash = hex(await crypto.subtle.digest("SHA-256", encoder.encode(name)));
         const payload = `${nameHash}.${Date.now() + 120000}.${randomHex(16)}`;
         return reply({ salt, challenge: `${payload}.${await signature(`challenge:${payload}`, secret)}` });
       }
@@ -340,16 +387,23 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
         /^([0-9a-f]{64})\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(input.challenge);
       if (input.action !== "login" || !user || !user.enabled || !match ||
           Number(match[2]) <= Date.now() || Number(match[2]) > Date.now() + 120000 ||
-          !equal(match[1], hex(await crypto.subtle.digest("SHA-256", encoder.encode(input.name)))) ||
+          !equal(match[1], hex(await crypto.subtle.digest("SHA-256", encoder.encode(name)))) ||
           !equal(match[4], await signature(`challenge:${match[1]}.${match[2]}.${match[3]}`, user.revision)) ||
           !equal(input.proof, await signature(`proof:${input.challenge}`, user.hash)))
         return reply({ error: "Login failed" }, 401);
       const session = randomHex(16);
       const expires = Date.now() + sessionLifetime;
-      const payload = `${encodeName(input.name)}.${expires}.${user.revision}.${session}`;
+      const payload = `${encodeName(name)}.${expires}.${user.revision}.${session}`;
       const token = `${payload}.${await signature(payload, user.hash)}`;
-      await kv.put(`session-v1:${await userId(input.name)}`, `${session}.${expires}`);
-      return reply({ token, permissions: permissionsFor(user), name: input.name, organization: organizationFor(user) });
+      await kv.put(`session-v1:${await userId(name)}`, `${session}.${expires}`);
+      // 登录时一并回组织名（中英文都带），BMS 端切语言无需再请求一次。
+      const list = await organizations(kv);
+      const organization = organizationFor(user);
+      const found = organization ? list.find(item => item.id === organization) : null;
+      return reply({ token, permissions: permissionsFor(user), name,
+        organization: organization ?? null,
+        organizationName: found ? found.name : null,
+        organizationNameEn: found ? found.nameEn : null });
     }
     if (url.pathname === "/api/session") {
       if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
@@ -361,9 +415,10 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       // 带上组织名称：客户端只有 id 时无法显示可读的组织，
       // 而组织列表接口只对管理员开放，普通用户查不到。
       const list = await organizations(kv);
-      const organizationName = auth.organization
-        ? (list.find(item => item.id === auth.organization)?.name ?? null) : null;
-      return reply({ ...auth, organizationName });
+      const found = auth.organization ? list.find(item => item.id === auth.organization) : null;
+      return reply({ ...auth, name: auth.name,
+        organizationName: found ? found.name : null,
+        organizationNameEn: found ? found.nameEn : null });
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") return reply({ error: "Method not allowed" }, 405);
@@ -398,9 +453,7 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       const mine = ownRecords.map(record => ({ ...record, id: `${myId}:${record.id}`, owner: auth.name }));
       if (!auth.organization) return reply({ model, records: ownRecords });
       // 同组织成员共享同型号配置；账户归属仍需读索引，但只读一轮。
-      const index = await kv.get("account-index-v1", { type: "text" });
-      const names = index == null ? [] : JSON.parse(index);
-      if (!Array.isArray(names) || names.some(name => !validName(name))) throw new Error("Stored account index is invalid");
+      const names = await accountIndex(kv);
       const shared = [];
       for (const name of names) {
         if (name === auth.name || !validName(name)) continue;

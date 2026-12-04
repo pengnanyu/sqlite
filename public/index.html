@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>协议数据库管理</title>
-  <link rel="stylesheet" href="style.css?v=config-meta-20261204">
+  <link rel="stylesheet" href="style.css?v=org-en-20261205">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script type="module" src="app.js?v=config-meta-20261204"></script>
+  <script type="module" src="app.js?v=org-en-20261205"></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -39,7 +39,8 @@
         <section class="card">
           <h2>组织</h2>
           <form id="organization-form" class="login">
-            <label>组织名称 <input id="organization-name" maxlength="100" required></label>
+            <label>组织名称（中文） <input id="organization-name" maxlength="100" required></label>
+            <label>组织名称（英文） <input id="organization-name-en" maxlength="100" placeholder="留空则英文界面显示中文名"></label>
             <button type="submit">创建组织</button>
             <button type="button" class="secondary" id="organizations-refresh">刷新</button>
           </form>
