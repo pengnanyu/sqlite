@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync, existsSync, writeFileSync, readdirSync } from 'fs';
+import { cpSync, mkdirSync, existsSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 
 const outfile = 'dist/_worker.js';
@@ -21,9 +21,11 @@ const publicDir = 'public';
 if (existsSync(publicDir)) {
   const files = readdirSync(publicDir);
   for (const f of files) {
-    copyFileSync(join(publicDir, f), join(dir, f));
+    const source = join(publicDir, f);
+    // vendor 是目录，用递归复制；文件仍需逐个复制，避免把整个 public 覆盖进来。
+    cpSync(source, join(dir, f), { recursive: statSync(source).isDirectory(), force: true });
   }
-  copyFileSync(join(publicDir, 'index.html'), join(dir, 'manage.html'));
+  cpSync(join(publicDir, 'index.html'), join(dir, 'manage.html'), { force: true });
 }
 
 console.log('Build complete: dist/_worker.js + static assets');

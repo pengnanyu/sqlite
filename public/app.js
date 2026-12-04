@@ -367,6 +367,9 @@ async function refreshOrganizations() {
   organizations = result.organizations;
   renderOrganizations(selected);
   if (selected && $("user-organization").value !== selected) throw new Error("所选组织未出现在最新列表中；同步可能尚未完成。");
+  // 配置的组织名来自账户资料，组织刷新后同步列表与详情表头。
+  renderConfigList(filterConfigurations());
+  updateConfigDetailMeta();
 }
 
 $("organizations-refresh").onclick = async () => {
@@ -486,6 +489,9 @@ async function refreshUsers() {
     renderUserList(selected);
     renderAccountTable(selected);
     renderConfigOrgs();
+    // 用户名与组织名都要跟着账户列表刷新，配置列表和详情表头同步更新。
+    renderConfigList(filterConfigurations());
+    updateConfigDetailMeta();
     if (selected && $("user-select").value !== selected) {
       editUser("");
       message("所选账户未出现在最新列表中；同步可能尚未完成。");
@@ -582,12 +588,23 @@ function renderConfigList(records) {
     count.textContent = `${total} 项`;
     head.append(name, model, count);
 
+    // 归属单独一行：组织来自账户资料，用户名取配置 owner。
+    const meta = document.createElement("div");
+    meta.className = "config-card-meta";
+    const org = document.createElement("span");
+    org.textContent = `组织：${configOrgName(record)}`;
+    org.title = org.textContent;
+    const owner = document.createElement("span");
+    owner.textContent = `用户：${record.owner || "未知"}`;
+    owner.title = owner.textContent;
+    meta.append(org, owner);
+
     const time = document.createElement("time");
     const saved = record.savedAt ? new Date(record.savedAt) : null;
     time.textContent = saved && !Number.isNaN(saved.getTime())
       ? saved.toLocaleString() : (record.owner || "");
 
-    card.append(head, time);
+    card.append(head, meta, time);
     card.onclick = () => {
       configSelectedId = id;
       for (const node of list.querySelectorAll(".config-card"))
@@ -601,6 +618,30 @@ function renderConfigList(records) {
 // 单条配置的唯一标识：同一账户同一个 id 才能区分同名配置。
 function configId(record) {
   return `${record.owner ?? ""}\u0000${record.model ?? ""}\u0000${record.id ?? ""}`;
+}
+
+// 配置记录本身只带 owner（用户名），组织需要从账户列表里反查。
+function configOrgName(record) {
+  if (!record || !record.owner) return "未分配";
+  const account = users.find(user => user.name === record.owner);
+  return account ? organizationName(account) : "（未同步）";
+}
+
+function configMetaText(record) {
+  if (!record) return "";
+  const parts = [`组织：${configOrgName(record)}`, `用户：${record.owner || "未知"}`];
+  if (record.model) parts.push(`型号：${record.model}`);
+  return parts.join(" · ");
+}
+
+// 账户/组织列表刷新后，只更新右侧表头文字，避免重建参数区丢掉未保存的输入。
+function updateConfigDetailMeta() {
+  if (!configSelectedId) return;
+  const record = configCache.find(item => configId(item) === configSelectedId);
+  const meta = $("config-detail")?.querySelector(".config-detail-meta");
+  if (!record || !meta) return;
+  meta.textContent = configMetaText(record);
+  meta.title = meta.textContent;
 }
 
 // 右栏：选中配置的参数。多列铺开，字段多时纵向滚动。
@@ -618,8 +659,10 @@ function renderConfigDetailPane(record) {
   toolbar.className = "config-detail-head";
   const title = document.createElement("strong");
   title.textContent = record.name;
-  const meta = document.createElement("code");
-  meta.textContent = [record.owner, record.model].filter(Boolean).join(" · ");
+  const meta = document.createElement("span");
+  meta.className = "config-detail-meta";
+  meta.textContent = configMetaText(record);
+  meta.title = meta.textContent;
   const save = document.createElement("button");
   save.type = "button";
   save.className = "secondary";
@@ -742,7 +785,7 @@ function filterConfigurations() {
   const keyword = $("config-search").value.trim().toLowerCase();
   if (!keyword) return configCache;
   return configCache.filter(record =>
-    [record.name, record.owner, record.model]
+    [record.name, record.owner, record.model, configOrgName(record)]
       .some(value => typeof value === "string" && value.toLowerCase().includes(keyword)));
 }
 
