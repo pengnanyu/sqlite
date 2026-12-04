@@ -543,18 +543,108 @@ function parseFieldValue(text) {
   throw new Error("参数值只能是 JSON 字符串、数字或 null。");
 }
 
-function renderConfigDetail(record, onDirty) {
-  const detail = document.createElement("div");
-  detail.className = "config-detail";
-  detail.hidden = true;
+// 左栏：配置项列表。点一项在右栏展开参数，不再就地展开。
+// 就地展开会把整张卡片撑高，参数区长到超出视口，表头被顶住、
+// 内容又滚不到底，所以改成左右两栏各自滚动。
+let configSelectedId = null;
+
+function renderConfigList(records) {
+  const list = $("config-list");
+  if (!records.length) {
+    list.replaceChildren(Object.assign(document.createElement("p"), {
+      className: "config-empty", textContent: "没有已保存的云端配置。"
+    }));
+    renderConfigDetailPane(null);
+    return;
+  }
+  // 选中的那条如果被过滤掉了，右栏跟着清空，避免显示已经不在列表里的配置。
+  if (!records.some(record => configId(record) === configSelectedId)) {
+    configSelectedId = null;
+    renderConfigDetailPane(null);
+  }
+  list.replaceChildren(...records.map(record => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "config-card";
+    card.setAttribute("role", "option");
+    const id = configId(record);
+    card.dataset.id = id;
+    card.setAttribute("aria-selected", id === configSelectedId ? "true" : "false");
+
+    const head = document.createElement("div");
+    head.className = "config-head";
+    const name = document.createElement("strong");
+    name.textContent = record.name;
+    const model = document.createElement("code");
+    model.textContent = record.model || "";
+    const count = document.createElement("small");
+    const total = (record.groups || []).reduce((sum, g) => sum + (g.fields || []).length, 0);
+    count.textContent = `${total} 项`;
+    head.append(name, model, count);
+
+    const time = document.createElement("time");
+    const saved = record.savedAt ? new Date(record.savedAt) : null;
+    time.textContent = saved && !Number.isNaN(saved.getTime())
+      ? saved.toLocaleString() : (record.owner || "");
+
+    card.append(head, time);
+    card.onclick = () => {
+      configSelectedId = id;
+      for (const node of list.querySelectorAll(".config-card"))
+        node.setAttribute("aria-selected", node === card ? "true" : "false");
+      renderConfigDetailPane(record);
+    };
+    return card;
+  }));
+}
+
+// 单条配置的唯一标识：同一账户同一个 id 才能区分同名配置。
+function configId(record) {
+  return `${record.owner ?? ""}\u0000${record.model ?? ""}\u0000${record.id ?? ""}`;
+}
+
+// 右栏：选中配置的参数。多列铺开，字段多时纵向滚动。
+function renderConfigDetailPane(record) {
+  const pane = $("config-detail");
+  if (!pane) return;
+  if (!record) {
+    pane.replaceChildren(Object.assign(document.createElement("p"), {
+      className: "config-empty", textContent: "选择左侧的配置以查看参数。"
+    }));
+    return;
+  }
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "config-detail-head";
+  const title = document.createElement("strong");
+  title.textContent = record.name;
+  const meta = document.createElement("code");
+  meta.textContent = [record.owner, record.model].filter(Boolean).join(" · ");
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "secondary";
+  save.textContent = "保存";
+  save.disabled = !record.dirty;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "danger";
+  remove.textContent = "删除";
+  const spacer = document.createElement("span");
+  spacer.style.flex = "1";
+  toolbar.append(title, meta, spacer, save, remove);
+
+  const body = document.createElement("div");
+  body.className = "config-detail";
+
   for (const group of record.groups || []) {
     const fields = (group.fields || []).filter(field => field && typeof field.id === "string");
     if (!fields.length) continue;
-    const section = document.createElement("div");
+    const section = document.createElement("section");
     section.className = "config-group";
     const heading = document.createElement("h4");
     heading.textContent = group.id || "未命名分组";
-    section.append(heading);
+    const grid = document.createElement("div");
+    grid.className = "config-grid";
     for (const field of fields) {
       const row = document.createElement("label");
       row.className = "config-field";
@@ -572,116 +662,63 @@ function renderConfigDetail(record, onDirty) {
           input.value = formatFieldValue(field.value);
           input.removeAttribute("aria-invalid");
           record.dirty = true;
-          if (onDirty) onDirty();
+          save.disabled = false;
         } catch (error) {
           input.setAttribute("aria-invalid", "true");
           message(error.message);
         }
       });
       row.append(caption, input);
-      section.append(row);
+      grid.append(row);
     }
-    detail.append(section);
+    section.append(heading, grid);
+    body.append(section);
   }
-  if (!detail.children.length) {
-    const empty = document.createElement("p");
-    empty.className = "config-empty";
-    empty.textContent = "该配置没有可编辑的参数项。";
-    detail.append(empty);
-  }
-  return detail;
-}
 
-function renderConfigList(records) {
-  const list = $("config-list");
-  if (!records.length) {
-    list.replaceChildren(Object.assign(document.createElement("p"), {
-      className: "config-empty", textContent: "没有已保存的云端配置。"
+  if (!body.children.length) {
+    body.append(Object.assign(document.createElement("p"), {
+      className: "config-empty", textContent: "该配置没有可编辑的参数项。"
     }));
-    return;
   }
-  list.replaceChildren(...records.map(record => {
-    const card = document.createElement("div");
-    card.className = "config-card";
 
-    const head = document.createElement("div");
-    head.className = "config-head";
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "config-toggle";
-    toggle.setAttribute("aria-expanded", "false");
-    const name = document.createElement("strong");
-    name.textContent = record.name;
-    const model = document.createElement("code");
-    model.textContent = record.model || "";
-    const count = document.createElement("small");
-    const total = (record.groups || []).reduce((sum, g) => sum + (g.fields || []).length, 0);
-    count.textContent = `${total} 项`;
-    toggle.append(name, model, count);
-
-    const time = document.createElement("time");
-    const saved = record.savedAt ? new Date(record.savedAt) : null;
-    time.textContent = saved && !Number.isNaN(saved.getTime()) ? saved.toLocaleString() : "";
-
-    const save = document.createElement("button");
-    save.type = "button";
-    save.className = "secondary";
-    save.textContent = "保存";
+  save.onclick = async () => {
+    const user = record.owner;
+    if (!user) return;
     save.disabled = true;
-
-    const detail = renderConfigDetail(record, () => { save.disabled = false; });
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "danger";
-    remove.textContent = "删除";
-
-    head.append(toggle, time, save, remove);
-
-    toggle.onclick = () => {
-      detail.hidden = !detail.hidden;
-      toggle.setAttribute("aria-expanded", detail.hidden ? "false" : "true");
-    };
-
-    save.onclick = async () => {
-      const user = record.owner;
-      if (!user) return;
+    try {
+      const groups = (record.groups || []).map(group => ({
+        id: group.id,
+        fields: (group.fields || []).map(field => ({ id: field.id, value: field.value }))
+      }));
+      await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
+        "PUT", JSON.stringify({ groups }));
+      record.dirty = false;
       save.disabled = true;
-      try {
-        const groups = (record.groups || []).map(group => ({
-          id: group.id,
-          fields: (group.fields || []).map(field => ({ id: field.id, value: field.value }))
-        }));
-        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
-          "PUT", JSON.stringify({ groups }));
-        record.dirty = false;
-        save.disabled = true;
-        message(`已保存配置“${record.name}”，其他节点可能暂时仍显示旧数据。`, true);
-      } catch (error) {
-        message(`保存配置失败：${error.message}`);
-        save.disabled = false;
-      }
-    };
+      message(`已保存配置“${record.name}”，其他节点可能暂时仍显示旧数据。`, true);
+    } catch (error) {
+      message(`保存配置失败：${error.message}`);
+      save.disabled = false;
+    }
+  };
 
-    remove.onclick = async () => {
-      const user = record.owner;
-      if (!user) return;
-      if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
-      remove.disabled = true;
-      try {
-        await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
-          "DELETE");
-        message(`已删除配置“${record.name}”。其他节点可能暂时仍显示旧数据。`, true);
-        await loadConfigurations();
-      } catch (error) {
-        message(`删除配置失败：${error.message}`);
-        remove.disabled = false;
-      }
-    };
+  remove.onclick = async () => {
+    const user = record.owner;
+    if (!user) return;
+    if (!confirm(`删除配置“${record.name}”？此操作不可撤销。`)) return;
+    remove.disabled = true;
+    try {
+      await adminApi(`admin-configurations?user=${encodeURIComponent(user)}&model=${encodeURIComponent(record.model)}&id=${encodeURIComponent(record.id)}`,
+        "DELETE");
+      message(`已删除配置“${record.name}”，其他节点可能暂时仍显示旧数据。`, true);
+      configSelectedId = null;
+      await loadConfigurations();
+    } catch (error) {
+      message(`删除配置失败：${error.message}`);
+      remove.disabled = false;
+    }
+  };
 
-    card.append(head, detail);
-    return card;
-  }));
+  pane.replaceChildren(toolbar, body);
 }
 
 let configCache = [];

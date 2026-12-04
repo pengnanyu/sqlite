@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>协议数据库管理</title>
-  <link rel="stylesheet" href="style.css?v=compact3-20261203">
+  <link rel="stylesheet" href="style.css?v=config-split-20261204">
   <script src="https://cdn.jsdelivr.net/npm/sql.js@1.13.0/dist/sql-wasm.js" defer></script>
-  <script type="module" src="app.js?v=layout-20261203b"></script>
+  <script type="module" src="app.js?v=config-split-20261204"></script>
   <script src="login.js" defer></script>
 </head>
 <body>
@@ -86,14 +86,21 @@
       </section>
 
       <section class="page" id="page-cloud" role="tabpanel" aria-labelledby="tab-cloud" hidden>
-        <section class="card">
+        <section class="card config-card-panel">
           <h2>云端配置</h2>
-          <div class="login">
+          <div class="login config-toolbar">
             <label>组织 <select id="config-org"><option value="">全部组织</option></select></label>
             <label>搜索 <input id="config-search" type="search" placeholder="账户、配置名或型号" autocomplete="off"></label>
             <button type="button" class="secondary" id="config-reload">刷新</button>
           </div>
-          <div id="config-list"></div>
+          <!-- 左栏列出配置，右栏显示选中配置的参数。
+               两栏各自滚动，参数区不再被表头遮挡。 -->
+          <div class="config-split">
+            <div id="config-list" role="listbox" aria-label="云端配置列表"></div>
+            <div id="config-detail" class="config-detail-pane" aria-live="polite">
+              <p class="config-empty">选择左侧的配置以查看参数。</p>
+            </div>
+          </div>
         </section>
       </section>
 

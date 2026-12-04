@@ -800,46 +800,119 @@ td button {
 }
 
 /* ------------------------------ 云端配置 ------------------------------ */
-#config-list {
-  display: grid;
-  gap: var(--gap-3);
-  margin-top: var(--gap-4);
+/* 配置页整卡撑满视口高度，内部左右两栏各自滚动。
+   以前卡片随内容长高，参数区一展开就顶破视口，表头被遮、底部滚不到。 */
+.config-card-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
+/* 列表项是按钮：整块可点，选中态用左侧色条标出 */
 .config-card {
+  display: block;
+  width: 100%;
+  text-align: left;
   border: 1px solid var(--line);
+  border-left: 3px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-sunken);
-  overflow: hidden;
+  padding: var(--gap-2);
+  cursor: pointer;
+}
+.config-card:hover { border-color: var(--line-strong); background: var(--surface-card); }
+.config-card[aria-selected="true"] {
+  border-left-color: var(--brand-ink);
+  background: var(--surface-card);
 }
 
 .config-head {
   display: flex;
-  align-items: center;
-  gap: var(--gap-3);
-  padding: var(--gap-2) var(--gap-3);
-}
-
-/* 整块标题作为展开按钮，点击区域覆盖名称与型号 */
-.config-toggle {
-  display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: var(--gap-2);
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: 0;
-  padding: var(--gap-1) 0;
-  text-align: left;
-  color: var(--ink-body);
 }
 
-.config-toggle:hover {
-  background: transparent;
+/* 卡片内部：名称靠左、型号与项数紧随，时间换行放右下 */
+.config-card strong {
+  color: var(--ink-strong);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.config-card code {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.config-card small {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.config-card[aria-selected="true"] strong {
   color: var(--brand-ink);
 }
 
-.config-toggle strong {
+.config-card time {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 左右两栏：左边配置列表，右边参数。两栏各自滚动，
+   右栏高度受限，所以参数再多也只会滚动，不会把表头顶出视口。 */
+.config-split {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: var(--gap-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: var(--gap-4);
+}
+
+#config-list {
+  display: grid;
+  align-content: start;
+  gap: var(--gap-2);
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.config-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+/* 右栏标题固定，参数区自行滚动 */
+.config-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  padding: var(--gap-2) var(--gap-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sunken);
+  flex: none;
+}
+
+.config-detail-head strong {
   color: var(--ink-strong);
   font-weight: 600;
   overflow: hidden;
@@ -847,46 +920,28 @@ td button {
   white-space: nowrap;
 }
 
-.config-toggle code {
-  flex: none;
+.config-detail-head code {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.config-toggle small {
+.config-detail-head button {
   flex: none;
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.config-toggle[aria-expanded="true"] strong {
-  color: var(--brand-ink);
-}
-
-.config-head time {
-  flex: none;
-  color: var(--ink-muted);
+  min-height: 26px;
+  padding: 3px 10px;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
-.config-head button {
-  flex: none;
-  min-height: 28px;
-  padding: 4px 12px;
-  font-size: 12.5px;
-}
-
+/* 参数区：唯一滚动容器 */
 .config-detail {
-  border-top: 1px solid var(--line);
-  padding: var(--gap-3) var(--gap-4) var(--gap-4);
-  background: var(--surface-card);
-}
-
-.config-detail[hidden] {
-  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--gap-3);
 }
 
 .config-group + .config-group {
@@ -902,13 +957,22 @@ td button {
 }
 
 /* 参数项两列自适应，名称列固定宽度便于纵向扫读 */
+/* 参数项多列铺开：宽屏放得下就并排，窄屏自动回落成单列。
+   每列内部是「名称 + 输入框」两段，名称定宽便于纵向扫读。 */
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--gap-2) var(--gap-4);
+}
+
 .config-field {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(96px, 150px) minmax(0, 1fr);
   align-items: center;
-  gap: var(--gap-3);
-  padding: var(--gap-1) 0;
+  gap: var(--gap-2);
+  padding: 2px 0;
   font-size: 12.5px;
+  min-width: 0;
 }
 
 .config-field > span {
@@ -975,9 +1039,19 @@ td button {
     flex-wrap: wrap;
   }
 
+  /* 窄屏改成上下堆叠：列表限高，参数区吃剩余空间 */
+  .config-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(96px, 22%) minmax(0, 1fr);
+  }
+
   .config-field {
     grid-template-columns: 1fr;
     gap: var(--gap-1);
+  }
+
+  .config-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
