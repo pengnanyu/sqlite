@@ -288,6 +288,41 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       await kv.put("account-index-v1", JSON.stringify(names));
       return reply({ ok: true });
     }
+    // 用户自助改密：必须带有效会话，并证明知道自己当前的密码。
+    // 走和登录一样的 challenge 握手，不额外发明一套校验。
+    if (url.pathname === "/api/change-password") {
+      if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
+      const auth = await authenticated(request, kv);
+      if (auth === sessionPending) return reply({ error: "Session synchronization in progress" }, 409);
+      if (!auth) return reply({ error: "Unauthorized" }, 401);
+      const input = await body(request, 4096);
+      if (!input || typeof input.salt !== "string" || !/^[0-9a-f]{32}$/.test(input.salt) ||
+          typeof input.hash !== "string" || !/^[0-9a-f]{64}$/.test(input.hash) ||
+          typeof input.challenge !== "string")
+        return reply({ error: "Invalid password" }, 400);
+
+      const user = await account(kv, auth.name);
+      if (!user || !user.enabled) return reply({ error: "Unauthorized" }, 401);
+      // 挑战必须是本次会话用户自己的，并且未过期
+      const match = /^([0-9a-f]{64})\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(input.challenge);
+      if (!match || Number(match[2]) <= Date.now() || Number(match[2]) > Date.now() + 120000 ||
+          !equal(match[1], hex(await crypto.subtle.digest("SHA-256", encoder.encode(auth.name)))) ||
+          !equal(match[4], await signature(`challenge:${match[1]}.${match[2]}.${match[3]}`, user.revision)) ||
+          !equal(input.proof, await signature(`proof:${input.challenge}`, user.hash)))
+        return reply({ error: "Invalid current password" }, 401);
+
+      const next = {
+        ...user,
+        salt: input.salt,
+        hash: input.hash,
+        // 换密码要换 revision，让已发出的会话立即失效
+        revision: randomHex(16)
+      };
+      await kv.put(`account-v1:${await userId(auth.name)}`, JSON.stringify(next));
+      // 旧会话随 revision 变更失效，客户端需要重新登录
+      await kv.delete(`session-v1:${await userId(auth.name)}`);
+      return reply({ ok: true });
+    }
     if (url.pathname === "/api/login") {
       if (request.method !== "POST") return reply({ error: "Method not allowed" }, 405);
       const input = await body(request, 4096);
@@ -322,7 +357,13 @@ export async function usersApi(request, url, env, adminAuthorized, allowPendingP
       if (auth === sessionPending) return allowPendingProtocol
         ? reply({ protocolSyncPending: true })
         : reply({ error: "Session synchronization in progress" }, 409);
-      return auth ? reply(auth) : reply({ error: "Unauthorized" }, 401);
+      if (!auth) return reply({ error: "Unauthorized" }, 401);
+      // 带上组织名称：客户端只有 id 时无法显示可读的组织，
+      // 而组织列表接口只对管理员开放，普通用户查不到。
+      const list = await organizations(kv);
+      const organizationName = auth.organization
+        ? (list.find(item => item.id === auth.organization)?.name ?? null) : null;
+      return reply({ ...auth, organizationName });
     }
     if (url.pathname !== "/api/configurations") return reply({ error: "Not found" }, 404);
     if (request.method !== "GET" && request.method !== "POST" && request.method !== "DELETE") return reply({ error: "Method not allowed" }, 405);
