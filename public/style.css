@@ -698,7 +698,17 @@ td button {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  /* 固定表格布局：列宽按下面的 col 规则分配，不再让长内容把列撑歪。
+     以前 auto 布局下"权限"那一列会把"账号""组织"挤到只剩几个字。 */
+  table-layout: fixed;
 }
+
+/* 各列宽度：账号与权限是主要信息，给足空间；状态与操作固定窄列。 */
+.account-table col.col-account { width: 22%; }
+.account-table col.col-org { width: 20%; }
+.account-table col.col-state { width: 13%; }
+.account-table col.col-perms { width: 33%; }
+.account-table col.col-actions { width: 12%; }
 
 .account-table th {
   position: sticky;
@@ -745,12 +755,13 @@ td button {
   font-weight: 600;
 }
 
-/* 权限串较长，限定宽度后省略，避免挤压其他列 */
+/* 权限串较长，但它是这一列存在的全部意义——截成省略号再让用户横向滚，
+   等于把信息藏起来。改成允许换行：行高略增，内容一眼看完。 */
 .account-perms {
-  max-width: 300px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 180px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   color: var(--ink-muted);
   font-size: 12.5px;
 }
@@ -780,15 +791,10 @@ td button {
 }
 
 /* ------------------------------ 用户权限 ------------------------------ */
+/* 权限区的高度由下面 1311 行那条规则统一控制（auto-fill 网格），
+   这里不再重复定义，避免两处规则互相覆盖。 */
 .user-permissions {
-  display: flex;
   flex: 1 1 100%;
-  gap: var(--gap-2) 20px;
-  flex-wrap: wrap;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: var(--gap-3) var(--gap-4);
-  margin: 0;
 }
 
 .user-permissions legend {
@@ -1142,19 +1148,42 @@ td button {
   border-color: transparent;
 }
 
-/* 双栏：左侧列表固定窄一些，右侧表单自适应。窄屏时上下叠放。 */
+/* 双栏：左侧放列表/表格，右侧放表单。
+   之前左栏写死 200–260px，账户表格有 5 列（账号、组织、状态、权限、操作），
+   权限一列动辄"设备读取、参数写入、云配置读取…"十几个字，
+   挤在 260px 里只能横向滚动，右边表单被 1fr 拉得很空。
+   现在按内容分配：左栏给足最小宽度并按比例占大头，右栏收窄成表单的合理宽度。 */
 .org-split,
 .account-split {
   display: grid;
-  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
-  gap: var(--gap-4);
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
+  gap: var(--gap-5, 20px);
+  align-items: stretch;
+}
+
+/* 组织只有"名称+英文名"两项，表单本身很窄，右栏再缩小一点让列表更宽 */
+.org-split {
+  grid-template-columns: minmax(0, 1.3fr) minmax(280px, 0.7fr);
   align-items: start;
+}
+
+/* 账户区：右侧表单有账号/组织/密码/开关/9 个权限复选框，天然很高；
+   左侧表格若只有一两行，右栏会显得空荡荡。让表格区跟随表单高度撑满，
+   数据少时也是一块完整的表，而不是一条贴在顶部的窄条。 */
+.account-split {
+  align-items: stretch;
+}
+.account-split .account-table-wrap {
+  height: 100%;
 }
 
 .org-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 只有一两个组织时，右栏表单还有 220px 高，左栏缩成一条会显得空。
+     给个下限让列表始终是一块可点的区域，与表单高度接近。 */
+  min-height: 220px;
   max-height: min(360px, calc(100vh - 400px));
   overflow: auto;
   padding: 2px;
@@ -1304,7 +1333,11 @@ td button {
 /* 账户表格与表单并排：表格自己滚动，高度不再撑满整页 */
 .account-card .account-table-wrap {
   margin-top: 0;
-  max-height: min(420px, calc(100vh - 340px));
+  /* 数据少时也撑成一块完整的表，不要只剩一条 70px 的窄条；
+     高度跟随右栏表单，两栏底边齐平，视觉上不再一高一低。 */
+  min-height: 420px;
+  height: 100%;
+  max-height: min(700px, calc(100vh - 260px));
 }
 
 .account-table th.col-actions,
